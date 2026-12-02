@@ -417,6 +417,88 @@ export async function sendSantaConfirmation(params: { parentEmail: string; confi
 }
 
 /**
+ * Receipt for a Pictures with Santa sign-up.
+ * ✅ SECURITY: fixed wording plus the picture number only (letters, digits, space, - _ #; checked when the
+ * sign-up was saved) — no name or other typed text goes into it, so the public form cannot deliver
+ * someone else's words to a stranger's inbox.
+ */
+export function createPhotoReceiptEmail(siteName: string, pictureNumber: string) {
+  const name = siteName.replace(/[\r\n]/g, ' ').trim() || 'our light show';
+  const safeName = escapeHtml(name);
+  const safeNumber = escapeHtml(pictureNumber.replace(/[\r\n]/g, ' ').trim());
+
+  const subject = `You're signed up for Pictures with Santa - ${name}`;
+  const text = [
+    `Thank you for signing up for Pictures with Santa at ${name}!`,
+    '',
+    `Your picture number is: ${pictureNumber.replace(/[\r\n]/g, ' ').trim()}`,
+    '',
+    "We'll use this email address to get in touch about your picture.",
+    '',
+    "If this wasn't you, just ignore this email. Nothing else will be sent to you.",
+  ].join('\n');
+  const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
+</head>
+<body style="margin:0;padding:24px;background:#1a472a;font-family:Georgia,'Times New Roman',serif;">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;border:4px solid #c41e3a;padding:32px;color:#333333;line-height:1.6;">
+    <h1 style="margin:0 0 16px;color:#c41e3a;font-size:26px;text-align:center;">🎅 You're on Santa's list!</h1>
+    <p>Thank you for signing up for <strong>Pictures with Santa</strong> at <strong>${safeName}</strong>.</p>
+    <p style="text-align:center;margin:24px 0;font-size:20px;">Your picture number<br><strong style="font-size:28px;color:#1a472a;">${safeNumber}</strong></p>
+    <p>We'll use this email address to get in touch about your picture.</p>
+    <p style="font-size:13px;color:#666666;">If this wasn't you, just ignore this email. Nothing else will be sent to you.</p>
+  </div>
+</body>
+</html>
+  `;
+  return { subject, text, html };
+}
+
+/**
+ * Send the receipt for a Pictures with Santa sign-up
+ */
+export async function sendSantaPhotoReceipt(params: { email: string; pictureNumber: string; siteName: string }): Promise<boolean> {
+  try {
+    const sanitizedEmail = sanitizeEmailHeader(params.email);
+    if (!validator.isEmail(sanitizedEmail)) {
+      throw new Error('Invalid email address');
+    }
+
+    const nodemailer = await import('nodemailer');
+    const config = getEmailConfig();
+    if (!config.auth.user || !config.auth.pass) {
+      console.error('❌ Email configuration missing: SMTP_USER and SMTP_PASS required');
+      return false;
+    }
+
+    const { subject, text, html } = createPhotoReceiptEmail(params.siteName, params.pictureNumber);
+    await sendMailWithRetries(config, {
+      from: `"Santa Claus 🎅" <${config.auth.user}>`,
+      to: sanitizedEmail,
+      subject,
+      text,
+      html,
+    }, {
+      attempts: parseInt(process.env.SMTP_RETRY_ATTEMPTS || '3', 10),
+      initialDelayMs: parseInt(process.env.SMTP_RETRY_INITIAL_MS || '1000', 10),
+      factor: 2,
+      verify: true,
+      createTransport: () => nodemailer.default.createTransport(config),
+    });
+    debugLog('✅ Santa photo receipt email sent');
+    return true;
+  } catch (error) {
+    console.error('❌ Error sending Santa photo receipt email:', safeErrorSummary(error));
+    return false;
+  }
+}
+
+/**
  * Test email configuration
  */
 export async function testEmailConnection(): Promise<boolean> {

@@ -28,7 +28,7 @@ function fakeWindow(reply: (url: string) => Response) {
 
 async function main() {
   print('Test 1: which pages are admin pages');
-  for (const p of ['/dashboard', '/settings', '/settings/jukebox', '/admin', '/analytics', '/models', '/device-status', '/theme-settings', '/santa-letters']) {
+  for (const p of ['/dashboard', '/settings', '/settings/jukebox', '/admin', '/analytics', '/models', '/device-status', '/theme-settings', '/santa-letters', '/santa-photo-signups']) {
     assert.strictEqual(isAdminPath(p), true, p);
   }
   // The same pages written differently: encoded letters, doubled slashes, capitals, an encoded slash

@@ -5,7 +5,7 @@
  * the API routes still check the session themselves.
  */
 
-const ADMIN_PAGES = ['/dashboard', '/settings', '/admin', '/analytics', '/models', '/device-status', '/theme-settings', '/santa-letters'];
+const ADMIN_PAGES = ['/dashboard', '/settings', '/admin', '/analytics', '/models', '/device-status', '/theme-settings', '/santa-letters', '/santa-photo-signups'];
 
 /**
  * The path as the router would read it: percent-encoding decoded (/%61nalytics is /analytics), repeated slashes

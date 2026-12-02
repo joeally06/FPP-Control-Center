@@ -33,10 +33,10 @@ function signIn(location: string | null) {
 
 async function main() {
   const adminPages = [
-    '/analytics', '/analytics?view=requests', '/models', '/device-status', '/santa-letters',
+    '/analytics', '/analytics?view=requests', '/models', '/device-status', '/santa-letters', '/santa-photo-signups',
     '/theme-settings', '/admin', '/settings', '/settings/jukebox?tab=songs',
   ];
-  const publicPages = ['/', '/jukebox', '/trivia', '/privacy', '/display', '/auth/signin', '/santa/confirm', '/api/health'];
+  const publicPages = ['/', '/jukebox', '/trivia', '/privacy', '/display', '/auth/signin', '/santa/confirm', '/santa-photos', '/api/health'];
 
   print('Test 1: a stranger opening an admin page is sent to sign in, and comes back to the same page');
   for (const page of adminPages) {

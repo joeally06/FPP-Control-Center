@@ -39,6 +39,13 @@ FPP Control Center is a **complete web-based control panel** for your Falcon Pla
 - **Queue Processing** - Handles multiple submissions gracefully
 - **Rate Limiting** - Daily limit per email address and per visitor, plus a daily cap for all visitors together (Santa letters page → Settings tab)
 
+### 📸 **Pictures with Santa Sign-Up**
+- **Public Form** - Share `/santa-photos` (link or QR code); visitors enter first and last name, email, phone and picture number (all required). The form clears after each sign-up
+- **Receipt Email** - Each sign-up gets a thank-you email with their picture number, sent with the same SMTP settings as Santa letters. If it can't be sent the sign-up is still saved and the admin list shows "not sent". At most 200 receipts go out per day; after that sign-ups are saved without an email ("daily limit")
+- **Admin List and CSV** - Admin → Visitors → Santa photos shows every sign-up and downloads them as a CSV
+- **Archive** - Archive one sign-up or all of them (Active / Archived tabs, Restore, and Export CSV downloads the tab you are on). Nothing is deleted
+- **Rate Limiting** - 10 sign-ups per hour per IP address. Needs migrations `029` and `030` (the updater applies them)
+
 ### 📊 **Real-Time Monitoring**
 - **Device Status** - Live FPP connection status
 - **Playlist Monitoring** - See current playlist and schedule

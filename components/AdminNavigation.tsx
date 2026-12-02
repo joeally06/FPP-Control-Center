@@ -5,7 +5,7 @@ import { usePathname } from 'next/navigation';
 import { useSession, signOut } from 'next-auth/react';
 import { useEffect, useState } from 'react';
 import {
-  ChartColumn, CircleHelp, Database, Ellipsis, ExternalLink, LogOut, Mail, Menu,
+  Camera, ChartColumn, CircleHelp, Database, Ellipsis, ExternalLink, LogOut, Mail, Menu,
   Monitor, Play, Radio, RefreshCw, Server, Sparkles, TreePine, X,
   type LucideIcon,
 } from 'lucide-react';
@@ -35,6 +35,7 @@ const NAV_GROUPS: { label: string | null; items: NavItem[] }[] = [
     items: [
       { name: 'Jukebox', href: '/settings/jukebox', icon: Radio, short: 'Jukebox' },
       { name: 'Santa letters', href: '/santa-letters', icon: Mail, short: 'Letters' },
+      { name: 'Santa photos', href: '/santa-photo-signups', icon: Camera },
       { name: 'Trivia', href: '/settings/trivia', icon: CircleHelp },
     ],
   },
