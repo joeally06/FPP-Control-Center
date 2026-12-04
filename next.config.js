@@ -12,6 +12,9 @@ const nextConfig = {
     // Next 16.4 bug: restarting `next dev` over a saved dev cache can reload the browser tab forever
     // (vercel/next.js#100251, #100267). Turning the dev cache off avoids it; dev restarts compile from scratch.
     turbopackFileSystemCacheForDev: false,
+    // Pictures with Santa photo uploads are up to 25 MB. Past this limit (10 MB by default) Next cuts the
+    // request body off without an error, which would save a damaged photo. Routes keep their own, smaller checks.
+    proxyClientMaxBodySize: '30mb',
   },
 
   async headers() {

@@ -1488,6 +1488,17 @@ SMTP_SECURE=false
 SMTP_USER=yourname@gmail.com
 SMTP_PASS=your-app-password
 
+# Pictures with Santa: where uploaded photos are kept (default: data/santa-photos in the project folder).
+# Photos are full-size originals, so a second disk is a good home for them. Mount the disk (add it to
+# /etc/fstab with the nofail option), create the folder, and give the user that runs PM2 write access:
+#   sudo mkdir -p /mnt/santa-photos/photos
+#   sudo chown -R <pm2-user>:<pm2-user> /mnt/santa-photos/photos
+#   sudo chmod 750 /mnt/santa-photos/photos
+# The folder must already exist: if the disk is not mounted, photo uploads fail with an error instead of
+# filling the system disk. Photos are not part of the database backups in ./backups; copy this folder
+# yourself if losing them would matter. Uploads are limited to 25 MB each (JPEG, PNG or WebP).
+# SANTA_PHOTOS_DIR=/mnt/santa-photos/photos
+
 # Secret used to hash visitor IP addresses and emails in analytics and logs.
 # If unset, one is derived from NEXTAUTH_SECRET, which is fine. Changing it later makes every
 # returning visitor count as new once.

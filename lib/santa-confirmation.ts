@@ -33,11 +33,11 @@ export const NEXT_QUEUED_LETTER_SQL = `
 export type ConfirmResult = 'confirmed' | 'already_confirmed' | 'expired' | 'invalid';
 
 /** SQLite CURRENT_TIMESTAMP format (UTC), so JS and SQL comparisons agree */
-function toDbTimestamp(date: Date): string {
+export function toDbTimestamp(date: Date): string {
   return date.toISOString().slice(0, 19).replace('T', ' ');
 }
 
-function hashToken(token: string): string {
+export function hashToken(token: string): string {
   return crypto.createHash('sha256').update(token).digest('hex');
 }
 

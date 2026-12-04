@@ -1,10 +1,15 @@
 // Pictures with Santa sign-ups: validation, storage and CSV export.
 // Functions take the database so tests can use a throwaway one (same pattern as lib/trivia-game.ts).
 
+import crypto from 'crypto';
+import fs from 'fs';
+import path from 'path';
 import type Database from 'better-sqlite3';
+import sharp from 'sharp';
 import validator from 'validator';
 import DOMPurify from 'isomorphic-dompurify';
 import { utcSqlToLocal } from './analytics-time';
+import { hashToken, isConfirmTokenShape, toDbTimestamp } from './santa-confirmation';
 
 type Db = Database.Database;
 
@@ -34,7 +39,14 @@ export interface SignupRow {
   created_at: string;
   email_status: EmailStatus | null;
   archived_at: string | null;
+  /** When the photo was uploaded; null if none. The file name and link token never leave the server. */
+  photo_uploaded_at: string | null;
+  photo_expires_at: string | null;
+  photo_email_status: PhotoEmailStatus | null;
 }
+
+/** pending = being sent; null = no photo uploaded yet */
+export type PhotoEmailStatus = 'pending' | 'sent' | 'failed';
 
 /** pending = being sent, skipped = the daily email limit was reached; null = saved before receipts existed */
 export type EmailStatus = 'pending' | 'sent' | 'failed' | 'skipped';
@@ -134,7 +146,8 @@ export function setEmailStatus(db: Db, id: number, status: EmailStatus): void {
 /** Newest first; the active list by default, or the archived one */
 export function listSignups(db: Db, opts: { archived?: boolean } = {}): SignupRow[] {
   return db.prepare(`
-    SELECT id, first_name, last_name, email, phone, picture_number, created_at, email_status, archived_at
+    SELECT id, first_name, last_name, email, phone, picture_number, created_at, email_status, archived_at,
+           photo_uploaded_at, photo_expires_at, photo_email_status
     FROM santa_photo_signups
     WHERE archived_at IS ${opts.archived ? 'NOT NULL' : 'NULL'}
     ORDER BY created_at DESC, id DESC
@@ -156,6 +169,214 @@ export function setArchived(db: Db, id: number, archived: boolean): boolean {
 /** Archive every active sign-up; returns how many */
 export function archiveAllActive(db: Db): number {
   return db.prepare('UPDATE santa_photo_signups SET archived_at = CURRENT_TIMESTAMP WHERE archived_at IS NULL').run().changes;
+}
+
+// ── Photos: the operator uploads one per sign-up and the visitor gets a private download link ──
+
+/** Largest photo accepted (the original is kept, so this is generous) */
+export const PHOTO_MAX_BYTES = 25 * 1024 * 1024;
+
+/** How long an emailed link works */
+export const PHOTO_LINK_DAYS = 30;
+
+const PHOTO_FILE_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\.(jpg|png|webp)$/;
+const PHOTO_ATTEMPTS = { max: 30, windowMs: 10 * 60 * 1000 };
+
+export const PHOTO_CONTENT_TYPES: Record<string, string> = { jpg: 'image/jpeg', png: 'image/png', webp: 'image/webp' };
+
+/**
+ * The folder photos are kept in. SANTA_PHOTOS_DIR (for example a second disk) must already exist: if the disk
+ * is not mounted, uploads fail instead of quietly filling the system disk. Without it, data/santa-photos
+ * (outside public/, so a file can never be fetched by guessing its address) is created on first use.
+ */
+export function ensurePhotosDir(): string {
+  const configured = process.env.SANTA_PHOTOS_DIR?.trim();
+  if (!configured) {
+    const dir = path.join(process.cwd(), 'data', 'santa-photos');
+    fs.mkdirSync(dir, { recursive: true });
+    return dir;
+  }
+  const dir = path.resolve(configured);
+  if (!fs.statSync(dir, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error('The photo folder is not available. Check that the disk is mounted.');
+  }
+  // Anything under public/ is served to everyone, which would bypass the private link and its expiry.
+  // Checked as typed and as resolved: public/photos can be a link to the mounted disk, and Next follows it.
+  const publicDir = path.join(process.cwd(), 'public');
+  const publicReal = fs.existsSync(publicDir) ? fs.realpathSync(publicDir) : publicDir;
+  if (isInside(publicDir, dir) || isInside(publicReal, dir) || isInside(publicReal, fs.realpathSync(dir))) {
+    throw new Error('SANTA_PHOTOS_DIR must not be inside the public folder.');
+  }
+  return dir;
+}
+
+/** Is `child` the same folder as `parent` or somewhere under it? */
+export function isInside(parent: string, child: string): boolean {
+  const rel = path.relative(parent, child);
+  return rel === '' || (rel !== '..' && !rel.startsWith('..' + path.sep) && !path.isAbsolute(rel));
+}
+
+/** The path of a stored photo, or null if the name is not one this app made */
+export function photoFilePath(file: string): string | null {
+  return PHOTO_FILE_PATTERN.test(file) ? path.join(ensurePhotosDir(), file) : null;
+}
+
+/** A new server-made file name for a photo in this format (no part of it comes from the upload) */
+export function newPhotoFileName(extension: string): string {
+  return `${crypto.randomUUID()}.${extension}`;
+}
+
+/**
+ * Delete a stored photo file. True when it is gone: deleted now, or already missing from a folder that is
+ * there. False when it could not be done (the disk is away, read-only, ...), so the caller keeps its record to retry.
+ */
+export function deletePhotoFile(file: string | null): boolean {
+  if (!file) return true;
+  if (!PHOTO_FILE_PATTERN.test(file)) return false;
+  try {
+    fs.unlinkSync(path.join(ensurePhotosDir(), file));
+    return true;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === 'ENOENT') return true;
+    console.error('[Santa photos] Could not delete a photo file:', error instanceof Error ? error.message : error);
+    return false;
+  }
+}
+
+/** Largest picture, in pixels, that is decoded to check it (phone photos are far smaller); stops decompression bombs */
+const PHOTO_MAX_PIXELS = 100_000_000;
+
+/**
+ * jpg, png or webp judged from the bytes (not the type the browser claimed); null for anything else, GIF and SVG
+ * included. The picture is fully decoded, so a cut-off or damaged file is refused before it replaces a good one.
+ */
+export async function detectPhotoFormat(buffer: Buffer): Promise<'jpg' | 'png' | 'webp' | null> {
+  try {
+    const image = sharp(buffer, { limitInputPixels: PHOTO_MAX_PIXELS });
+    const { format } = await image.metadata();
+    if (format !== 'jpeg' && format !== 'png' && format !== 'webp') return null;
+    await image.stats();
+    return format === 'jpeg' ? 'jpg' : format;
+  } catch {
+    return null;
+  }
+}
+
+function newToken(): string {
+  return crypto.randomBytes(32).toString('base64url');
+}
+
+function linkExpiry(now: Date): string {
+  return toDbTimestamp(new Date(now.getTime() + PHOTO_LINK_DAYS * 24 * 60 * 60 * 1000));
+}
+
+/** The page the emailed link opens. It must point at the public site, never at a request's Host header. */
+export function photoDownloadUrl(baseUrl: string, token: string): string {
+  return `${baseUrl.replace(/\/+$/, '')}/santa-photos/download?token=${encodeURIComponent(token)}`;
+}
+
+/** Name and address for the "your photo is ready" email; null if there is no such sign-up */
+export function getPhotoContact(db: Db, id: number): { email: string; pictureNumber: string } | null {
+  const row = db.prepare('SELECT email, picture_number FROM santa_photo_signups WHERE id = ?').get(id) as
+    { email: string; picture_number: string } | undefined;
+  return row ? { email: row.email, pictureNumber: row.picture_number } : null;
+}
+
+/**
+ * Store a photo for a sign-up and make a new link for it (a replaced photo's old link stops working).
+ * Returns the token for the email and the file it replaced, which the caller deletes; null if there is no such sign-up.
+ */
+export function attachPhoto(db: Db, id: number, file: string, now: Date = new Date()): { token: string; oldFile: string | null } | null {
+  return db.transaction(() => {
+    const row = db.prepare('SELECT photo_file FROM santa_photo_signups WHERE id = ?').get(id) as { photo_file: string | null } | undefined;
+    if (!row) return null;
+    const token = newToken();
+    db.prepare(`
+      UPDATE santa_photo_signups
+      SET photo_file = ?, photo_uploaded_at = ?, photo_token_hash = ?, photo_expires_at = ?, photo_email_status = 'pending'
+      WHERE id = ?
+    `).run(file, toDbTimestamp(now), hashToken(token), linkExpiry(now), id);
+    return { token, oldFile: row.photo_file };
+  })();
+}
+
+/** A fresh link (and 30 more days) for a sign-up that already has a photo; the old link stops working. Null if there is no photo. */
+export function renewPhotoLink(db: Db, id: number, now: Date = new Date()): string | null {
+  const token = newToken();
+  const result = db.prepare(`
+    UPDATE santa_photo_signups
+    SET photo_token_hash = ?, photo_expires_at = ?, photo_email_status = 'pending'
+    WHERE id = ? AND photo_file IS NOT NULL
+  `).run(hashToken(token), linkExpiry(now), id);
+  return result.changes === 1 ? token : null;
+}
+
+/** Record how sending the link went. Matched on the token that was sent, so a slow send cannot overwrite a newer link's status or one that was removed. */
+export function setPhotoEmailStatus(db: Db, id: number, token: string, status: PhotoEmailStatus): void {
+  db.prepare('UPDATE santa_photo_signups SET photo_email_status = ? WHERE id = ? AND photo_token_hash = ?').run(status, id, hashToken(token));
+}
+
+const CLEAR_PHOTO_SQL = `
+  photo_file = NULL, photo_uploaded_at = NULL, photo_token_hash = NULL, photo_expires_at = NULL, photo_email_status = NULL
+`;
+
+/**
+ * Delete a sign-up's photo file, then forget it. The record is only cleared once the file is really gone, so a
+ * failed delete (disk away or read-only) can be retried. 'none' = there was no photo.
+ */
+export function removePhoto(db: Db, id: number, deleteFile: (file: string) => boolean = deletePhotoFile): 'removed' | 'none' | 'failed' {
+  const row = db.prepare('SELECT photo_file FROM santa_photo_signups WHERE id = ?').get(id) as { photo_file: string | null } | undefined;
+  if (!row?.photo_file) return 'none';
+  if (!deleteFile(row.photo_file)) return 'failed';
+  db.prepare(`UPDATE santa_photo_signups SET ${CLEAR_PHOTO_SQL} WHERE id = ? AND photo_file = ?`).run(id, row.photo_file);
+  return 'removed';
+}
+
+/** Delete the photos of all archived sign-ups (the sign-ups stay). A photo whose file could not be deleted keeps its record, so it can be retried. */
+export function removeArchivedPhotos(db: Db, deleteFile: (file: string) => boolean = deletePhotoFile): { deleted: number; failed: number } {
+  const rows = db.prepare(
+    'SELECT id, photo_file FROM santa_photo_signups WHERE archived_at IS NOT NULL AND photo_file IS NOT NULL'
+  ).all() as { id: number; photo_file: string }[];
+  let deleted = 0;
+  let failed = 0;
+  for (const row of rows) {
+    if (!deleteFile(row.photo_file)) {
+      failed += 1;
+      continue;
+    }
+    db.prepare(`UPDATE santa_photo_signups SET ${CLEAR_PHOTO_SQL} WHERE id = ? AND photo_file = ?`).run(row.id, row.photo_file);
+    deleted += 1;
+  }
+  return { deleted, failed };
+}
+
+export type PhotoLookup =
+  | { status: 'ok'; file: string; pictureNumber: string }
+  | { status: 'expired' | 'invalid' };
+
+/** The photo a link's token opens. Looking does not use the link up: it works until it expires. */
+export function findPhotoByToken(db: Db, token: unknown, now: Date = new Date()): PhotoLookup {
+  if (!isConfirmTokenShape(token)) return { status: 'invalid' };
+  const row = db.prepare(`
+    SELECT photo_file, picture_number, photo_expires_at FROM santa_photo_signups WHERE photo_token_hash = ?
+  `).get(hashToken(token)) as { photo_file: string | null; picture_number: string; photo_expires_at: string | null } | undefined;
+  if (!row || !row.photo_file || !row.photo_expires_at) return { status: 'invalid' };
+  if (row.photo_expires_at <= toDbTimestamp(now)) return { status: 'expired' };
+  return { status: 'ok', file: row.photo_file, pictureNumber: row.picture_number };
+}
+
+const photoAttempts = new Map<string, { count: number; windowStart: number }>();
+
+/** Per-IP limit on photo link opens and downloads: 30 per 10 minutes */
+export function allowPhotoAttempt(ip: string, now = Date.now()): boolean {
+  for (const [key, entry] of photoAttempts) {
+    if (now - entry.windowStart >= PHOTO_ATTEMPTS.windowMs) photoAttempts.delete(key);
+  }
+  const entry = photoAttempts.get(ip) ?? { count: 0, windowStart: now };
+  if (entry.count >= PHOTO_ATTEMPTS.max) return false;
+  entry.count += 1;
+  photoAttempts.set(ip, entry);
+  return true;
 }
 
 /** One quoted CSV field. A leading = + - @ tab or CR would be run as a formula by a spreadsheet, so it gets a ' in front. */

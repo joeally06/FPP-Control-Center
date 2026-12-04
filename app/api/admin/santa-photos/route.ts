@@ -1,12 +1,26 @@
 // API Route: Pictures with Santa sign-ups (admin only)
 //   GET   list (?view=archived for the archive, ?format=csv to download)
-//   PATCH archive or restore one sign-up ({ id, archived }), or archive all active ones ({ archiveAll: true })
+//   PATCH archive or restore one sign-up ({ id, archived }), or archive all active ones ({ archiveAll: true });
+//         email a new photo link ({ id, resendPhoto: true }); delete the photos of archived sign-ups ({ deleteArchivedPhotos: true })
 
-import { NextRequest, NextResponse } from 'next/server';
+import { NextRequest, NextResponse, after } from 'next/server';
 import db from '@/lib/database';
 import { requireAdminWithRateLimit } from '@/lib/auth-helpers';
 import { localDateStamp } from '@/lib/analytics-time';
-import { archiveAllActive, listSignups, setArchived, signupsToCsv } from '@/lib/santa-photos';
+import { sendSantaPhotoReady } from '@/lib/email-service';
+import {
+  archiveAllActive,
+  getPhotoContact,
+  listSignups,
+  PHOTO_LINK_DAYS,
+  photoDownloadUrl,
+  removeArchivedPhotos,
+  renewPhotoLink,
+  setArchived,
+  setPhotoEmailStatus,
+  signupsToCsv,
+} from '@/lib/santa-photos';
+import { getSetting } from '@/lib/settings';
 
 async function checkAdmin(request: NextRequest): Promise<NextResponse | null> {
   try {
@@ -53,10 +67,45 @@ export async function PATCH(request: NextRequest) {
     if (typeof body !== 'object' || body === null || Array.isArray(body)) {
       return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
     }
-    const { id, archived, archiveAll } = body as { id?: unknown; archived?: unknown; archiveAll?: unknown };
+    const { id, archived, archiveAll, resendPhoto, deleteArchivedPhotos } = body as {
+      id?: unknown; archived?: unknown; archiveAll?: unknown; resendPhoto?: unknown; deleteArchivedPhotos?: unknown;
+    };
 
     if (archiveAll === true) {
       return NextResponse.json({ success: true, archived: archiveAllActive(db) });
+    }
+
+    if (deleteArchivedPhotos === true) {
+      return NextResponse.json({ success: true, ...removeArchivedPhotos(db) });
+    }
+
+    if (resendPhoto === true) {
+      if (typeof id !== 'number' || !Number.isInteger(id) || id < 1) {
+        return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
+      }
+      // The link must point at the public site, never at the request's Host header
+      const baseUrl = process.env.NEXTAUTH_URL;
+      if (!baseUrl) {
+        return NextResponse.json({ error: 'NEXTAUTH_URL is not set, so the download link cannot be made.' }, { status: 500 });
+      }
+      const contact = getPhotoContact(db, id);
+      const token = contact ? renewPhotoLink(db, id) : null;
+      if (!contact || !token) {
+        return NextResponse.json({ error: 'There is no photo for that sign-up' }, { status: 404 });
+      }
+      const siteName = getSetting('site_name') ?? '';
+      const downloadUrl = photoDownloadUrl(baseUrl, token);
+      after(async () => {
+        const sent = await sendSantaPhotoReady({
+          email: contact.email,
+          pictureNumber: contact.pictureNumber,
+          siteName,
+          downloadUrl,
+          days: PHOTO_LINK_DAYS,
+        }).catch(() => false);
+        setPhotoEmailStatus(db, id, token, sent ? 'sent' : 'failed');
+      });
+      return NextResponse.json({ success: true });
     }
 
     if (typeof id !== 'number' || !Number.isInteger(id) || id < 1 || typeof archived !== 'boolean') {

@@ -1,6 +1,6 @@
 'use client';
 
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState, type ChangeEvent } from 'react';
 import { useSession } from 'next-auth/react';
 import { useRouter } from 'next/navigation';
 import AdminLayout from '@/components/AdminLayout';
@@ -19,9 +19,18 @@ interface Signup {
   created_at: string;
   email_status: 'pending' | 'sent' | 'failed' | 'skipped' | null;
   archived_at: string | null;
+  photo_uploaded_at: string | null;
+  photo_expires_at: string | null;
+  photo_email_status: 'pending' | 'sent' | 'failed' | null;
+  /** Worked out when the list loads (the clock can't be read while rendering) */
+  photo_expired?: boolean;
 }
 
 type View = 'active' | 'archived';
+
+/** Same as the server's PHOTO_MAX_BYTES and PHOTO_LINK_DAYS; the server checks again */
+const PHOTO_MAX_MB = 25;
+const PHOTO_LINK_DAYS = 30;
 
 /** The receipt email's state; sign-ups saved before receipts existed have none */
 function EmailBadge({ status }: { status: Signup['email_status'] }) {
@@ -30,6 +39,21 @@ function EmailBadge({ status }: { status: Signup['email_status'] }) {
   if (status === 'failed') return <span className={badge.danger}>not sent</span>;
   if (status === 'skipped') return <span className={badge.warn}>daily limit</span>;
   return <span className="text-xs text-adm-faint">—</span>;
+}
+
+/** The photo and its emailed link: none, being emailed, emailed (with the day the link stops working), or not sent */
+function PhotoBadge({ signup }: { signup: Signup }) {
+  if (!signup.photo_uploaded_at) return <span className="text-xs text-adm-faint">No photo</span>;
+  return (
+    <div className="flex flex-col items-start gap-0.5">
+      {signup.photo_email_status === 'failed' ? <span className={badge.danger}>link not sent</span>
+        : signup.photo_email_status === 'pending' ? <span className={badge.info}>sending</span>
+        : <span className={badge.ok}>link sent</span>}
+      <span className="text-xs text-adm-faint">
+        {signup.photo_expired ? 'link expired' : `link works until ${formatDateTime(signup.photo_expires_at!, 'medium')}`}
+      </span>
+    </div>
+  );
 }
 
 export default function SantaPhotoSignupsPage() {
@@ -41,27 +65,46 @@ export default function SantaPhotoSignupsPage() {
   const [loading, setLoading] = useState(true);
   const [view, setView] = useState<View>('active');
   const [working, setWorking] = useState(false);
+  const [uploadingId, setUploadingId] = useState<number | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const uploadTarget = useRef<number | null>(null);
+  // The tab on screen now: an answer for a tab that was left while it loaded is thrown away
+  const viewRef = useRef<View>('active');
+  // The newest list request: an older one that finishes later must not replace its rows or end the loading state
+  const latestRequest = useRef(0);
 
-  const load = useCallback(async (which: View) => {
+  const load = useCallback(async (which: View, quiet = false) => {
+    // A reload for a tab that has since been left must not cancel the request of the tab on screen
+    if (which !== viewRef.current) return;
+    const mine = ++latestRequest.current;
+    const current = () => mine === latestRequest.current && which === viewRef.current;
     try {
       const response = await fetch(`/api/admin/santa-photos?view=${which}`);
       if (response.ok) {
         const rows: Signup[] = await response.json();
+        if (!current()) return;
         // A send takes seconds; one still pending after a few minutes was cut off (for example by a restart)
         const now = Date.now();
-        setSignups(rows.map((row) =>
-          row.email_status === 'pending' && now - (parseDbTimestamp(row.created_at)?.toMillis() ?? 0) > 5 * 60 * 1000
-            ? { ...row, email_status: 'failed' as const }
-            : row
-        ));
-      } else {
+        const cutOff = (since: number) => now - since > 5 * 60 * 1000;
+        setSignups(rows.map((row) => {
+          const expires = parseDbTimestamp(row.photo_expires_at)?.toMillis() ?? null;
+          // The link was made PHOTO_LINK_DAYS before it expires; a resend makes a new one, so count from then
+          const photoSince = expires === null ? 0 : expires - PHOTO_LINK_DAYS * 24 * 60 * 60 * 1000;
+          return {
+            ...row,
+            email_status: row.email_status === 'pending' && cutOff(parseDbTimestamp(row.created_at)?.toMillis() ?? 0) ? 'failed' as const : row.email_status,
+            photo_email_status: row.photo_email_status === 'pending' && cutOff(photoSince) ? 'failed' as const : row.photo_email_status,
+            photo_expired: (expires ?? Infinity) < now,
+          };
+        }));
+      } else if (!quiet) {
         notify('error', 'Could not load the sign-ups');
       }
     } catch (error) {
       console.error('Error loading sign-ups:', error);
-      notify('error', 'Could not load the sign-ups');
+      if (!quiet) notify('error', 'Could not load the sign-ups');
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   }, [notify]);
 
@@ -77,7 +120,22 @@ export default function SantaPhotoSignupsPage() {
     }
   }, [status, session, router, load, view]);
 
-  const patch = async (body: object, failure: string): Promise<{ archived?: number } | null> => {
+  // While a link is being emailed, look again every few seconds so "sending" turns into the result.
+  // An interval, so one failed request does not end the polling.
+  const linkPending = signups.some((s) => s.photo_email_status === 'pending');
+  const polling = useRef(false);
+  useEffect(() => {
+    if (!linkPending) return;
+    const id = setInterval(() => {
+      // Not while the last look is still running, or a slow answer would be replaced before it showed
+      if (polling.current) return;
+      polling.current = true;
+      load(viewRef.current, true).finally(() => { polling.current = false; });
+    }, 4000);
+    return () => clearInterval(id);
+  }, [linkPending, load]);
+
+  const patch = async (body: object, failure: string): Promise<{ archived?: number; deleted?: number; failed?: number } | null> => {
     setWorking(true);
     try {
       const response = await fetch('/api/admin/santa-photos', {
@@ -119,16 +177,114 @@ export default function SantaPhotoSignupsPage() {
     }
   };
 
-  const actionButton = (signup: Signup) =>
-    view === 'active' ? (
-      <button onClick={() => archiveOne(signup, true)} disabled={working} className={smallButton}>
-        Archive
-      </button>
-    ) : (
-      <button onClick={() => archiveOne(signup, false)} disabled={working} className={smallButton}>
-        Restore
-      </button>
+  const choosePhoto = (signup: Signup) => {
+    uploadTarget.current = signup.id;
+    fileInput.current?.click();
+  };
+
+  const uploadPhoto = async (event: ChangeEvent<HTMLInputElement>) => {
+    const file = event.target.files?.[0];
+    const id = uploadTarget.current;
+    event.target.value = ''; // lets the same file be chosen again
+    if (!file || id === null) return;
+    if (file.size > PHOTO_MAX_MB * 1024 * 1024) {
+      notify('error', `That file is larger than ${PHOTO_MAX_MB} MB.`);
+      return;
+    }
+    setUploadingId(id);
+    try {
+      const form = new FormData();
+      form.append('id', String(id));
+      form.append('file', file);
+      const response = await fetch('/api/admin/santa-photos/photo', { method: 'POST', body: form });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        notify('error', data.error || 'Could not upload the photo');
+        return;
+      }
+      notify('success', 'Photo saved. The download link is being emailed.');
+      await load(viewRef.current);
+    } catch (error) {
+      console.error('Error uploading a photo:', error);
+      notify('error', 'Could not upload the photo');
+    } finally {
+      setUploadingId(null);
+    }
+  };
+
+  const resendLink = async (signup: Signup) => {
+    const done = await patch({ id: signup.id, resendPhoto: true }, 'Could not send the link');
+    if (done) {
+      notify('success', 'A new link is being emailed. The old link no longer works.');
+      await load(viewRef.current);
+    }
+  };
+
+  const removePhoto = async (signup: Signup) => {
+    const ok = await confirmAction({
+      title: 'Remove this photo?',
+      text: `The photo for picture ${signup.picture_number} is deleted and its download link stops working. The sign-up stays.`,
+      confirmLabel: 'Remove photo',
+    });
+    if (!ok) return;
+    setWorking(true);
+    try {
+      const response = await fetch(`/api/admin/santa-photos/photo?id=${signup.id}`, { method: 'DELETE' });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) {
+        notify('error', data.error || 'Could not remove the photo');
+        return;
+      }
+      await load(viewRef.current);
+    } catch (error) {
+      console.error('Error removing a photo:', error);
+      notify('error', 'Could not remove the photo');
+    } finally {
+      setWorking(false);
+    }
+  };
+
+  const deleteArchivedPhotos = async () => {
+    const ok = await confirmAction({
+      title: 'Delete the photos of archived sign-ups?',
+      text: 'The photo files are deleted from the disk and their download links stop working. The sign-ups stay in the archive. This cannot be undone.',
+      confirmLabel: 'Delete photos',
+    });
+    if (!ok) return;
+    const done = await patch({ deleteArchivedPhotos: true }, 'Could not delete the photos');
+    if (done) {
+      if (done.failed) {
+        notify('error', `Deleted ${done.deleted ?? 0} photos, but ${done.failed} could not be deleted. Check that the photo disk is mounted and writable, then try again.`);
+      } else {
+        notify('success', `Deleted ${done.deleted ?? 0} photos.`);
+      }
+      await load(viewRef.current);
+    }
+  };
+
+  const actionButtons = (signup: Signup) => {
+    const busy = working || uploadingId !== null;
+    return (
+      <div className="flex flex-wrap items-center gap-1.5">
+        <button onClick={() => choosePhoto(signup)} disabled={busy} className={smallButton}>
+          {uploadingId === signup.id ? 'Uploading…' : signup.photo_uploaded_at ? 'Replace photo' : 'Upload photo'}
+        </button>
+        {signup.photo_uploaded_at && (
+          <>
+            <button onClick={() => resendLink(signup)} disabled={busy} className={smallButton}>
+              Resend link
+            </button>
+            <button onClick={() => removePhoto(signup)} disabled={busy} className={smallButton}>
+              Remove photo
+            </button>
+          </>
+        )}
+        <button onClick={() => archiveOne(signup, view === 'active')} disabled={busy} className={smallButton}>
+          {view === 'active' ? 'Archive' : 'Restore'}
+        </button>
+      </div>
     );
+  };
 
   if (status === 'loading' || loading) {
     return (
@@ -157,7 +313,7 @@ export default function SantaPhotoSignupsPage() {
               key={key}
               role="tab"
               aria-selected={view === key}
-              onClick={() => { if (key !== view) { setLoading(true); setView(key); } }}
+              onClick={() => { if (key !== view) { viewRef.current = key; setSignups([]); setLoading(true); setView(key); } }}
               className={`${tabClass(view === key)} capitalize`}
             >
               {key}
@@ -183,8 +339,17 @@ export default function SantaPhotoSignupsPage() {
                 Archive all
               </button>
             )}
+            {view === 'archived' && signups.some((s) => s.photo_uploaded_at) && (
+              <button onClick={deleteArchivedPhotos} disabled={working} className={dangerButton}>
+                Delete archived photos
+              </button>
+            )}
           </div>
         </div>
+
+        {/* One file chooser for every row's Upload button */}
+        <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" onChange={uploadPhoto} className="hidden" />
+
 
         <div className="overflow-hidden rounded-2xl border border-adm-line bg-adm-surface">
           {signups.length > 0 ? (
@@ -205,8 +370,9 @@ export default function SantaPhotoSignupsPage() {
                           Picture {s.picture_number} · {formatDateTime(s.created_at, 'medium')}
                         </span>
                       </div>
+                      <div className="mt-2"><PhotoBadge signup={s} /></div>
+                      <div className="mt-3">{actionButtons(s)}</div>
                     </div>
-                    {actionButton(s)}
                   </li>
                 ))}
               </ul>
@@ -216,7 +382,7 @@ export default function SantaPhotoSignupsPage() {
                 <table className="w-full">
                   <thead className="border-b border-adm-line bg-adm-side">
                     <tr>
-                      {['Picture #', 'First name', 'Last name', 'Email', 'Phone', 'Receipt email', 'Signed up', 'Actions'].map((heading) => (
+                      {['Picture #', 'First name', 'Last name', 'Email', 'Phone', 'Receipt email', 'Signed up', 'Photo', 'Actions'].map((heading) => (
                         <th key={heading} scope="col" className="px-4 py-3 text-left text-xs font-semibold uppercase tracking-[0.06em] text-adm-muted">
                           {heading}
                         </th>
@@ -233,7 +399,8 @@ export default function SantaPhotoSignupsPage() {
                         <td className="px-4 py-3 text-sm text-adm-soft">{s.phone}</td>
                         <td className="px-4 py-3"><EmailBadge status={s.email_status} /></td>
                         <td className="px-4 py-3 text-sm text-adm-soft">{formatDateTime(s.created_at, 'medium')}</td>
-                        <td className="px-4 py-3">{actionButton(s)}</td>
+                        <td className="px-4 py-3"><PhotoBadge signup={s} /></td>
+                        <td className="px-4 py-3">{actionButtons(s)}</td>
                       </tr>
                     ))}
                   </tbody>

@@ -43,7 +43,7 @@ function errorsFor(change: Record<string, unknown>): string[] {
 
 try {
   // Test 1: the migration applies cleanly twice
-  print('Test 1: migrations 029 and 030');
+  print('Test 1: migrations 029, 030 and 031');
   const migration = fs.readFileSync(path.join(process.cwd(), 'migrations', '029_santa_photo_signups.sql'), 'utf8');
   db.exec(migration);
   db.exec(migration);
@@ -53,8 +53,12 @@ try {
   const migrate030 = require(path.join(process.cwd(), 'migrations', '030_santa_photo_email_archive.js')) as (database: Database.Database) => void;
   migrate030(db);
   migrate030(db);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const migrate031 = require(path.join(process.cwd(), 'migrations', '031_santa_photo_files.js')) as (database: Database.Database) => void;
+  migrate031(db);
+  migrate031(db);
   const columns = (db.prepare('PRAGMA table_info(santa_photo_signups)').all() as { name: string }[]).map((c) => c.name);
-  assert.deepStrictEqual(columns, ['id', 'first_name', 'last_name', 'email', 'phone', 'picture_number', 'ip_address', 'created_at', 'email_status', 'archived_at']);
+  assert.deepStrictEqual(columns, ['id', 'first_name', 'last_name', 'email', 'phone', 'picture_number', 'ip_address', 'created_at', 'email_status', 'archived_at', 'photo_file', 'photo_uploaded_at', 'photo_token_hash', 'photo_expires_at', 'photo_email_status']);
   const old = db.prepare('SELECT email_status, archived_at FROM santa_photo_signups WHERE first_name = ?').get('Old') as Record<string, unknown>;
   assert.deepStrictEqual({ ...old }, { email_status: null, archived_at: null }, 'old rows keep working');
   db.prepare('DELETE FROM santa_photo_signups').run();
@@ -191,8 +195,8 @@ try {
   // Test 6: CSV quoting and formula protection
   print('Test 6: signupsToCsv');
   const rows = [
-    { id: 1, first_name: 'Ann', last_name: 'Say "hi", ok', email: 'a@b.com', phone: '555 123 4567', picture_number: '12', created_at: '2026-12-01 18:00:00', email_status: 'sent' as const, archived_at: null },
-    { id: 2, first_name: '=HYPERLINK("x")', last_name: '+1', email: '@x', phone: '-5', picture_number: '7', created_at: '2026-12-01 19:00:00', email_status: null, archived_at: null },
+    { id: 1, first_name: 'Ann', last_name: 'Say "hi", ok', email: 'a@b.com', phone: '555 123 4567', picture_number: '12', created_at: '2026-12-01 18:00:00', email_status: 'sent' as const, archived_at: null, photo_uploaded_at: null, photo_expires_at: null, photo_email_status: null },
+    { id: 2, first_name: '=HYPERLINK("x")', last_name: '+1', email: '@x', phone: '-5', picture_number: '7', created_at: '2026-12-01 19:00:00', email_status: null, archived_at: null, photo_uploaded_at: null, photo_expires_at: null, photo_email_status: null },
   ];
   const csv = signupsToCsv(rows);
   const lines = csv.replace(/^﻿/, '').trimEnd().split('\r\n');

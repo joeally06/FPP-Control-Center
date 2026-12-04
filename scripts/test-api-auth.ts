@@ -47,6 +47,7 @@ const PUBLIC_TABLE: Array<[string, string, string]> = [
   ['santa/send-letter', 'POST', 'visitor Santa form; rate limits and confirmation email'],
   ['santa/settings', 'GET', 'visitor Santa form: public settings'],
   ['santa-photos', 'POST', 'visitor Pictures with Santa sign-up; IP rate limit'],
+  ['santa-photos/download', 'GET', 'visitor downloads their photo by the private emailed link; IP rate limit'],
   ['theme', 'GET', 'visitor pages: the active theme'],
   ['theme/asset', 'GET', 'visitor pages: theme images'],
   ['trivia/play', 'POST', 'visitor trivia; rate limited'],

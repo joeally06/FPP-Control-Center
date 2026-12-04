@@ -44,7 +44,8 @@ FPP Control Center is a **complete web-based control panel** for your Falcon Pla
 - **Receipt Email** - Each sign-up gets a thank-you email with their picture number, sent with the same SMTP settings as Santa letters. If it can't be sent the sign-up is still saved and the admin list shows "not sent". At most 200 receipts go out per day; after that sign-ups are saved without an email ("daily limit")
 - **Admin List and CSV** - Admin → Visitors → Santa photos shows every sign-up and downloads them as a CSV
 - **Archive** - Archive one sign-up or all of them (Active / Archived tabs, Restore, and Export CSV downloads the tab you are on). Nothing is deleted
-- **Rate Limiting** - 10 sign-ups per hour per IP address. Needs migrations `029` and `030` (the updater applies them)
+- **Rate Limiting** - 10 sign-ups per hour per IP address. Needs migrations `029`, `030` and `031` (the updater applies them)
+- **Photo Delivery** - On each sign-up in the admin list, **Upload photo** keeps the original file (JPEG, PNG or WebP, up to 25 MB) and emails the visitor a private download link that works for 30 days. **Replace photo**, **Resend link** (a new link; the old one stops working) and **Remove photo** are on the same row, and the Archived tab has **Delete archived photos** to free disk space after the season. Photos are stored outside `public/`, in `data/santa-photos/` or the folder named by `SANTA_PHOTOS_DIR` (see below); the site needs `NEXTAUTH_URL` set so the link points at your public address
 
 ### 📊 **Real-Time Monitoring**
 - **Device Status** - Live FPP connection status
@@ -361,6 +362,12 @@ OLLAMA_MODEL=llama3.2
 
 # Public Domain (if using Cloudflare Tunnel)
 NEXTAUTH_URL=https://yourdomain.com
+
+# Pictures with Santa: where uploaded photos are kept (default: data/santa-photos in the project folder).
+# Point it at a bigger disk, for example a second drive mounted at /mnt/santa-photos with the folder
+# owned by the user that runs the app. The folder must already exist: if the disk is not mounted,
+# uploads fail with an error instead of filling the system disk.
+# SANTA_PHOTOS_DIR=/mnt/santa-photos/photos
 
 # Extra logging: the per-poll and per-request lines (FPP state every 10 s, queue state, admin sign-ins)
 # are only printed outside production. Set this to see them on the show machine.

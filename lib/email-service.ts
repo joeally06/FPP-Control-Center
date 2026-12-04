@@ -499,6 +499,91 @@ export async function sendSantaPhotoReceipt(params: { email: string; pictureNumb
 }
 
 /**
+ * "Your picture is ready" email with the private download link.
+ * ✅ SECURITY: fixed wording plus the picture number, the link and the number of days it works — no typed
+ * text other than the picture number (checked when the sign-up was saved). The link is built by the server.
+ */
+export function createPhotoReadyEmail(siteName: string, pictureNumber: string, downloadUrl: string, days: number) {
+  const name = siteName.replace(/[\r\n]/g, ' ').trim() || 'our light show';
+  const safeName = escapeHtml(name);
+  const number = pictureNumber.replace(/[\r\n]/g, ' ').trim();
+  const safeNumber = escapeHtml(number);
+  const safeUrl = escapeHtml(downloadUrl);
+
+  const subject = `Your picture with Santa is ready - ${name}`;
+  const text = [
+    `Your picture with Santa from ${name} is ready!`,
+    '',
+    `Your picture number is: ${number}`,
+    '',
+    `Download the full-size picture here (the link works for ${days} days):`,
+    downloadUrl,
+    '',
+    "If this wasn't you, just ignore this email.",
+  ].join('\n');
+  const html = `
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
+</head>
+<body style="margin:0;padding:24px;background:#1a472a;font-family:Georgia,'Times New Roman',serif;">
+  <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;border:4px solid #c41e3a;padding:32px;color:#333333;line-height:1.6;">
+    <h1 style="margin:0 0 16px;color:#c41e3a;font-size:26px;text-align:center;">🎅 Your picture is ready!</h1>
+    <p>Your picture with Santa from <strong>${safeName}</strong> is ready to download.</p>
+    <p style="text-align:center;margin:24px 0;font-size:20px;">Your picture number<br><strong style="font-size:28px;color:#1a472a;">${safeNumber}</strong></p>
+    <p style="text-align:center;margin:24px 0;"><a href="${safeUrl}" style="display:inline-block;background:#c41e3a;color:#ffffff;text-decoration:none;font-weight:bold;padding:14px 28px;border-radius:999px;">Get my picture</a></p>
+    <p style="font-size:13px;color:#666666;">It is the full-size picture, good for printing. The link works for ${days} days.</p>
+    <p style="font-size:13px;color:#666666;">If this wasn't you, just ignore this email.</p>
+  </div>
+</body>
+</html>
+  `;
+  return { subject, text, html };
+}
+
+/**
+ * Send the "your picture is ready" email for a Pictures with Santa sign-up
+ */
+export async function sendSantaPhotoReady(params: { email: string; pictureNumber: string; siteName: string; downloadUrl: string; days: number }): Promise<boolean> {
+  try {
+    const sanitizedEmail = sanitizeEmailHeader(params.email);
+    if (!validator.isEmail(sanitizedEmail)) {
+      throw new Error('Invalid email address');
+    }
+
+    const nodemailer = await import('nodemailer');
+    const config = getEmailConfig();
+    if (!config.auth.user || !config.auth.pass) {
+      console.error('❌ Email configuration missing: SMTP_USER and SMTP_PASS required');
+      return false;
+    }
+
+    const { subject, text, html } = createPhotoReadyEmail(params.siteName, params.pictureNumber, params.downloadUrl, params.days);
+    await sendMailWithRetries(config, {
+      from: `"Santa Claus 🎅" <${config.auth.user}>`,
+      to: sanitizedEmail,
+      subject,
+      text,
+      html,
+    }, {
+      attempts: parseInt(process.env.SMTP_RETRY_ATTEMPTS || '3', 10),
+      initialDelayMs: parseInt(process.env.SMTP_RETRY_INITIAL_MS || '1000', 10),
+      factor: 2,
+      verify: true,
+      createTransport: () => nodemailer.default.createTransport(config),
+    });
+    debugLog('✅ Santa photo ready email sent');
+    return true;
+  } catch (error) {
+    console.error('❌ Error sending Santa photo ready email:', safeErrorSummary(error));
+    return false;
+  }
+}
+
+/**
  * Test email configuration
  */
 export async function testEmailConnection(): Promise<boolean> {
