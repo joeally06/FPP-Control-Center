@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import db from '@/lib/database';
-import { findPhotoByToken } from '@/lib/santa-photos';
+import { findPhotoByToken, PHOTO_LINK_MESSAGES } from '@/lib/santa-photos';
 import ThemedJukeboxWrapper from '@/components/ThemedJukeboxWrapper';
 
 export const metadata: Metadata = {
@@ -12,6 +12,7 @@ export const metadata: Metadata = {
 // Opened from the "your pictures are ready" email. This page only shows the picture number and a button for
 // each photo; a file is sent by /api/santa-photos/download when its button is pressed, so mail scanners that
 // pre-fetch links don't download anything. Styled like /santa-photos (the season's theme and the sp-* classes).
+// A link that no longer works says why (expired, pictures deleted, replaced by a newer link).
 export default async function SantaPhotoDownloadPage({
   searchParams,
 }: {
@@ -66,9 +67,7 @@ export default async function SantaPhotoDownloadPage({
             </>
           ) : (
             <p role="alert" className="sp-row sp-highlight px-3 py-2.5 text-center text-sm font-semibold">
-              {found.status === 'expired'
-                ? 'This link has expired. Please contact us and we will send you a new one.'
-                : 'This link is not valid. Please open the whole link from the email.'}
+              {PHOTO_LINK_MESSAGES[found.status]}
             </p>
           )}
 

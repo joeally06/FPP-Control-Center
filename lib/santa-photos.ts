@@ -327,12 +327,26 @@ export function addPhoto(db: Db, id: number, file: string): AddPhotoResult {
  */
 export function renewPhotoLink(db: Db, id: number, now: Date = new Date(), opts: { onlyIfNoLink?: boolean } = {}): string | null {
   const token = newToken();
-  const result = db.prepare(`
-    UPDATE santa_photo_signups
-    SET photo_token_hash = ?, photo_expires_at = ?, photo_email_status = 'pending'
-    WHERE id = ? AND EXISTS (SELECT 1 FROM santa_photo_files WHERE signup_id = ?)${opts.onlyIfNoLink ? ' AND photo_token_hash IS NULL' : ''}
-  `).run(hashToken(token), linkExpiry(now), id, id);
-  return result.changes === 1 ? token : null;
+  // One step, so an old link is never replaced without being remembered as replaced
+  return db.transaction((): string | null => {
+    const old = db.prepare('SELECT photo_token_hash AS hash FROM santa_photo_signups WHERE id = ?').get(id) as { hash: string | null } | undefined;
+    const result = db.prepare(`
+      UPDATE santa_photo_signups
+      SET photo_token_hash = ?, photo_expires_at = ?, photo_email_status = 'pending'
+      WHERE id = ? AND EXISTS (SELECT 1 FROM santa_photo_files WHERE signup_id = ?)${opts.onlyIfNoLink ? ' AND photo_token_hash IS NULL' : ''}
+    `).run(hashToken(token), linkExpiry(now), id, id);
+    if (result.changes !== 1) return null;
+    if (old?.hash) endLink(db, old.hash, 'replaced');
+    return token;
+  })();
+}
+
+/** Why a link that once worked does not any more */
+export type LinkEnd = 'removed' | 'replaced';
+
+/** Remember that this link (by its hash) ended, and why, so the visitor can be told. The caller runs this in the same transaction as the change. */
+function endLink(db: Db, tokenHash: string, reason: LinkEnd): void {
+  db.prepare('INSERT OR REPLACE INTO santa_photo_ended_links (token_hash, reason) VALUES (?, ?)').run(tokenHash, reason);
 }
 
 /** Record how sending the link went. Matched on the token that was sent, so a slow send cannot overwrite a newer link's status or one that was removed. */
@@ -340,13 +354,21 @@ export function setPhotoEmailStatus(db: Db, id: number, token: string, status: P
   db.prepare('UPDATE santa_photo_signups SET photo_email_status = ? WHERE id = ? AND photo_token_hash = ?').run(status, id, hashToken(token));
 }
 
-/** A sign-up with no photos left has nothing for a link to open: forget the link too */
+/** A sign-up with no photos left has nothing for a link to open: end the link (remembered as 'removed') and forget it */
 function clearLinkIfEmpty(db: Db, id: number): void {
-  db.prepare(`
-    UPDATE santa_photo_signups
-    SET photo_token_hash = NULL, photo_expires_at = NULL, photo_email_status = NULL
-    WHERE id = ? AND NOT EXISTS (SELECT 1 FROM santa_photo_files WHERE signup_id = ?)
-  `).run(id, id);
+  db.transaction(() => {
+    const row = db.prepare(`
+      SELECT photo_token_hash AS hash FROM santa_photo_signups
+      WHERE id = ? AND NOT EXISTS (SELECT 1 FROM santa_photo_files WHERE signup_id = ?)
+    `).get(id, id) as { hash: string | null } | undefined;
+    if (!row) return; // it still has photos
+    if (row.hash) endLink(db, row.hash, 'removed');
+    db.prepare(`
+      UPDATE santa_photo_signups
+      SET photo_token_hash = NULL, photo_expires_at = NULL, photo_email_status = NULL
+      WHERE id = ?
+    `).run(id);
+  })();
 }
 
 /** Forget one photo whose file is gone and, if it was the last, the link, in one step so a stop in between cannot leave a link with no photos */
@@ -392,17 +414,35 @@ export function removeArchivedPhotos(db: Db, deleteFile: (file: string) => boole
   return { deleted, failed };
 }
 
+/** What can be wrong with a link; each has its own message for the visitor */
+export type PhotoLinkProblem = 'expired' | 'removed' | 'replaced' | 'invalid';
+
+export const PHOTO_LINK_MESSAGES: Record<PhotoLinkProblem, string> = {
+  expired: 'This link has expired. Please contact us and we will send you a new one.',
+  removed: 'These pictures have been deleted and are no longer available. Please contact us if you still need them.',
+  replaced: 'This link has been replaced by a newer one. Please use the link in the latest email we sent you, or contact us if it did not arrive.',
+  invalid: 'This link is not valid. Please open the whole link from the email.',
+};
+
 export type PhotoLookup =
   | { status: 'ok'; pictureNumber: string; photos: { id: number; file: string }[] }
-  | { status: 'expired' | 'invalid' };
+  | { status: PhotoLinkProblem };
 
-/** The photos a link's token opens, oldest first. Looking does not use the link up: it works until it expires. */
+/**
+ * The photos a link's token opens, oldest first. Looking does not use the link up: it works until it expires.
+ * A link that no longer opens anything says why: expired, its photos were deleted, or a newer link replaced it.
+ * Only a token that was never one of ours is 'invalid'.
+ */
 export function findPhotoByToken(db: Db, token: unknown, now: Date = new Date()): PhotoLookup {
   if (!isConfirmTokenShape(token)) return { status: 'invalid' };
+  const tokenHash = hashToken(token);
   const row = db.prepare(`
     SELECT id, picture_number, photo_expires_at FROM santa_photo_signups WHERE photo_token_hash = ?
-  `).get(hashToken(token)) as { id: number; picture_number: string; photo_expires_at: string | null } | undefined;
-  if (!row || !row.photo_expires_at) return { status: 'invalid' };
+  `).get(tokenHash) as { id: number; picture_number: string; photo_expires_at: string | null } | undefined;
+  if (!row || !row.photo_expires_at) {
+    const ended = db.prepare('SELECT reason FROM santa_photo_ended_links WHERE token_hash = ?').get(tokenHash) as { reason: LinkEnd } | undefined;
+    return { status: ended?.reason ?? 'invalid' };
+  }
   if (row.photo_expires_at <= toDbTimestamp(now)) return { status: 'expired' };
   const photos = db.prepare('SELECT id, file FROM santa_photo_files WHERE signup_id = ? ORDER BY id').all(row.id) as { id: number; file: string }[];
   if (photos.length === 0) return { status: 'invalid' };

@@ -7,9 +7,8 @@ import { open } from 'fs/promises';
 import { Readable } from 'stream';
 import db from '@/lib/database';
 import { getClientIP } from '@/lib/rate-limit';
-import { allowPhotoAttempt, findPhotoByToken, makePhotoThumbnail, PHOTO_CONTENT_TYPES, photoFilePath } from '@/lib/santa-photos';
+import { allowPhotoAttempt, findPhotoByToken, makePhotoThumbnail, PHOTO_CONTENT_TYPES, PHOTO_LINK_MESSAGES, photoFilePath } from '@/lib/santa-photos';
 
-const NOT_FOUND = { error: 'This link is not valid or has expired.' };
 const NOT_AVAILABLE = { error: 'This picture is not available right now. Please try again later.' };
 
 /** The file's path, or null when the photo folder is not there (the disk is not mounted): "not available", not a server error */
@@ -31,10 +30,14 @@ export async function GET(request: NextRequest) {
     }
 
     const found = findPhotoByToken(db, params.get('token'));
+    if (found.status !== 'ok') {
+      // Say what happened to the link (expired, pictures deleted, replaced); only a link we never made is "not valid"
+      return NextResponse.json({ error: PHOTO_LINK_MESSAGES[found.status] }, { status: found.status === 'invalid' ? 404 : 410 });
+    }
     const photoId = Number(params.get('photo'));
-    const index = found.status === 'ok' ? found.photos.findIndex((p) => p.id === photoId) : -1;
-    if (found.status !== 'ok' || index < 0) {
-      return NextResponse.json(NOT_FOUND, { status: 404 });
+    const index = found.photos.findIndex((p) => p.id === photoId);
+    if (index < 0) {
+      return NextResponse.json({ error: PHOTO_LINK_MESSAGES.invalid }, { status: 404 });
     }
     const photo = found.photos[index];
 

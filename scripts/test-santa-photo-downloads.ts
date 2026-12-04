@@ -19,6 +19,7 @@ import {
   newPhotoFileName,
   PHOTO_LINK_DAYS,
   PHOTO_THUMB_PIXELS,
+  PHOTO_LINK_MESSAGES,
   PHOTOS_PER_SIGNUP_MAX,
   photoDownloadUrl,
   photoFilePath,
@@ -60,6 +61,9 @@ async function main() {
   db.prepare(`UPDATE santa_photo_signups SET photo_file = ?, photo_uploaded_at = '2026-12-01 10:00:00' WHERE picture_number = '2'`).run(legacyFile);
   migrate('032_santa_photo_gallery.js')(db);
   migrate('032_santa_photo_gallery.js')(db);
+  const ended033 = fs.readFileSync(path.join(process.cwd(), 'migrations', '033_santa_photo_ended_links.sql'), 'utf8');
+  db.exec(ended033);
+  db.exec(ended033); // safe to run twice
   const files = db.prepare('SELECT signup_id, file FROM santa_photo_files').all() as { signup_id: number; file: string }[];
   assert.strictEqual(files.length, 1, 'only the sign-up that had a photo gets a row, and running twice adds no second');
   assert.strictEqual(files[0].file, legacyFile);
@@ -219,7 +223,7 @@ async function main() {
   const later = new Date(now.getTime() + 20 * day);
   const renewed = renewPhotoLink(db, id, later);
   assert.ok(renewed && renewed !== token);
-  assert.strictEqual(findPhotoByToken(db, token, later).status, 'invalid', 'resend kills the old link');
+  assert.strictEqual(findPhotoByToken(db, token, later).status, 'replaced', 'resend kills the old link, and says it was replaced');
   assert.strictEqual(findPhotoByToken(db, renewed, new Date(later.getTime() + 29 * day)).status, 'ok', 'resend gives 30 more days');
   assert.strictEqual(statusNow(), 'pending');
   setPhotoEmailStatus(db, id, token, 'failed');
@@ -245,11 +249,19 @@ async function main() {
   assert.strictEqual(removePhotos(db, id), 'removed');
   assert.strictEqual(removePhotos(db, id), 'none', 'nothing left to remove');
   for (const file of recorded) assert.ok(!fs.existsSync(path.join(photoDir, file)), 'the files are deleted');
-  assert.strictEqual(findPhotoByToken(db, renewed, later).status, 'invalid', 'with no photos left the link stops working');
+  assert.strictEqual(findPhotoByToken(db, renewed, later).status, 'removed', 'with no photos left the link stops working, and says the pictures were deleted');
   assert.strictEqual(statusNow(), null, 'and the sign-up has no link status');
   setPhotoEmailStatus(db, id, renewed, 'sent');
   assert.strictEqual(statusNow(), null, 'a late send result cannot bring a removed link back');
   assert.ok(fs.existsSync(path.join(photoDir, b1)), 'another sign-up\'s photo is untouched');
+  // New photos and a new first link: the old links keep saying what happened to them
+  assert.strictEqual(addPhoto(db, id, await store()), 'ok');
+  const fresh = renewPhotoLink(db, id, later, { onlyIfNoLink: true });
+  assert.ok(fresh, 'a first link for the new photos');
+  assert.strictEqual(findPhotoByToken(db, fresh, later).status, 'ok', 'the new link opens the new photo');
+  assert.strictEqual(findPhotoByToken(db, renewed, later).status, 'removed', 'the link from before the photos were deleted still says so');
+  assert.strictEqual(findPhotoByToken(db, token, later).status, 'replaced', 'and the oldest still says it was replaced');
+  assert.strictEqual(removePhotos(db, id), 'removed');
   print('Test 6 OK');
 
   // Test 7: photos of archived sign-ups
@@ -263,14 +275,36 @@ async function main() {
   assert.ok(cToken, 'a sign-up with photos and no link gets its first link');
   assert.strictEqual(renewPhotoLink(db, c, now, { onlyIfNoLink: true }), null, 'but only once');
   setArchived(db, c, true);
+  assert.strictEqual(findPhotoByToken(db, cToken, now).status, 'ok', 'archiving a sign-up does not end its link');
   assert.deepStrictEqual(removeArchivedPhotos(db, () => false), { deleted: 0, failed: 2 }, 'failed deletes are counted per photo');
   assert.strictEqual(findPhotoByToken(db, cToken, now).status, 'ok', 'and keep their records for a retry');
   assert.deepStrictEqual(removeArchivedPhotos(db), { deleted: 2, failed: 0 });
   assert.ok(!fs.existsSync(path.join(photoDir, c1)) && !fs.existsSync(path.join(photoDir, c2)), 'files deleted');
-  assert.strictEqual(findPhotoByToken(db, cToken, now).status, 'invalid', 'the link stops working');
+  assert.strictEqual(findPhotoByToken(db, cToken, now).status, 'removed', 'the link stops working: the pictures were deleted');
   assert.ok(fs.existsSync(path.join(photoDir, b1)), 'active sign-ups keep their photos');
   assert.ok(listSignups(db, { archived: true }).some((r) => r.id === c), 'the archived sign-up itself stays');
   print('Test 7 OK');
+
+  // Test 7b: each way a link can fail has its own message for the visitor
+  print('Test 7b: messages');
+  const problems = ['expired', 'removed', 'replaced', 'invalid'] as const;
+  assert.strictEqual(new Set(problems.map((p) => PHOTO_LINK_MESSAGES[p])).size, 4, 'four different messages');
+  for (const problem of problems) assert.ok(PHOTO_LINK_MESSAGES[problem].length > 20, `${problem} has a message`);
+  assert.ok(/deleted/i.test(PHOTO_LINK_MESSAGES.removed) && /newer/i.test(PHOTO_LINK_MESSAGES.replaced) && /expired/i.test(PHOTO_LINK_MESSAGES.expired), 'each says what happened');
+  assert.strictEqual(findPhotoByToken(db, 'z'.repeat(43), now).status, 'invalid', 'a link we never made is the only one that is "not valid"');
+  assert.ok(/did not arrive/i.test(PHOTO_LINK_MESSAGES.replaced), 'if the new email never came, the visitor is told to contact us');
+  // An expired link that is then replaced says "replaced": that is the more useful thing to tell the visitor
+  const d = addSignup(db, v.value, '10.0.0.4').id;
+  assert.strictEqual(addPhoto(db, d, await store()), 'ok');
+  const dToken = renewPhotoLink(db, d, now);
+  assert.ok(dToken);
+  const afterExpiry = new Date(now.getTime() + (PHOTO_LINK_DAYS + 1) * day);
+  assert.strictEqual(findPhotoByToken(db, dToken, afterExpiry).status, 'expired');
+  assert.ok(renewPhotoLink(db, d, afterExpiry));
+  assert.strictEqual(findPhotoByToken(db, dToken, afterExpiry).status, 'replaced', 'once a newer link exists the old, expired one says so');
+  const endedRows = db.prepare('SELECT COUNT(*) AS n FROM santa_photo_ended_links').get() as { n: number };
+  assert.ok(endedRows.n >= 4, 'ended links are remembered');
+  print('Test 7b OK');
 
   // Test 8: the link and the email
   print('Test 8: link and email');
