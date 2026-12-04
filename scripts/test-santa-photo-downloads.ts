@@ -5,10 +5,9 @@ import Database from 'better-sqlite3';
 import sharp from 'sharp';
 import { createPhotoReadyEmail } from '../lib/email-service';
 import {
+  addPhoto,
   addSignup,
   allowPhotoAttempt,
-  archiveAllActive,
-  attachPhoto,
   deletePhotoFile,
   detectPhotoFormat,
   ensurePhotosDir,
@@ -18,10 +17,11 @@ import {
   listSignups,
   newPhotoFileName,
   PHOTO_LINK_DAYS,
+  PHOTOS_PER_SIGNUP_MAX,
   photoDownloadUrl,
   photoFilePath,
   removeArchivedPhotos,
-  removePhoto,
+  removePhotos,
   renewPhotoLink,
   setArchived,
   setPhotoEmailStatus,
@@ -41,23 +41,29 @@ for (const suffix of ['', '-wal', '-shm']) {
 }
 const db = new Database(dbPath);
 
+const day = 24 * 60 * 60 * 1000;
+
 async function main() {
-  // Test 1: migrations 029-031 apply cleanly, twice, and keep an old row working
-  print('Test 1: migration 031');
+  // Test 1: migrations 029-032 apply cleanly, twice, and a photo saved the old way moves into the new table
+  print('Test 1: migration 032');
   db.exec(fs.readFileSync(path.join(process.cwd(), 'migrations', '029_santa_photo_signups.sql'), 'utf8'));
   db.prepare(`INSERT INTO santa_photo_signups (first_name, last_name, email, phone, picture_number) VALUES ('Old', 'Row', 'o@x.com', '5551234567', '1')`).run();
+  db.prepare(`INSERT INTO santa_photo_signups (first_name, last_name, email, phone, picture_number) VALUES ('Had', 'Photo', 'h@x.com', '5551234567', '2')`).run();
   /* eslint-disable @typescript-eslint/no-require-imports */
-  const migrate030 = require(path.join(process.cwd(), 'migrations', '030_santa_photo_email_archive.js')) as (d: Database.Database) => void;
-  const migrate031 = require(path.join(process.cwd(), 'migrations', '031_santa_photo_files.js')) as (d: Database.Database) => void;
+  const migrate = (name: string) => require(path.join(process.cwd(), 'migrations', name)) as (d: Database.Database) => void;
   /* eslint-enable @typescript-eslint/no-require-imports */
-  migrate030(db);
-  migrate031(db);
-  migrate031(db);
-  const columns = (db.prepare('PRAGMA table_info(santa_photo_signups)').all() as { name: string }[]).map((c) => c.name);
-  for (const name of ['photo_file', 'photo_uploaded_at', 'photo_token_hash', 'photo_expires_at', 'photo_email_status']) {
-    assert.ok(columns.includes(name), `${name} added`);
-  }
-  assert.strictEqual(listSignups(db)[0].photo_uploaded_at, null, 'an old row has no photo');
+  migrate('030_santa_photo_email_archive.js')(db);
+  migrate('031_santa_photo_files.js')(db);
+  const legacyFile = '11111111-2222-3333-4444-555555555555.jpg';
+  db.prepare(`UPDATE santa_photo_signups SET photo_file = ?, photo_uploaded_at = '2026-12-01 10:00:00' WHERE picture_number = '2'`).run(legacyFile);
+  migrate('032_santa_photo_gallery.js')(db);
+  migrate('032_santa_photo_gallery.js')(db);
+  const files = db.prepare('SELECT signup_id, file FROM santa_photo_files').all() as { signup_id: number; file: string }[];
+  assert.strictEqual(files.length, 1, 'only the sign-up that had a photo gets a row, and running twice adds no second');
+  assert.strictEqual(files[0].file, legacyFile);
+  const counts = Object.fromEntries(listSignups(db).map((r) => [r.picture_number, r.photo_count]));
+  assert.deepStrictEqual(counts, { '1': 0, '2': 1 }, 'the list counts photos');
+  db.prepare('DELETE FROM santa_photo_files').run();
   db.prepare('DELETE FROM santa_photo_signups').run();
   print('Test 1 OK');
 
@@ -113,7 +119,7 @@ async function main() {
   assert.strictEqual(await detectPhotoFormat(await make('gif')), null, 'GIF is not a photo format here');
   assert.strictEqual(await detectPhotoFormat(Buffer.from('<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>')), null, 'SVG refused');
   assert.strictEqual(await detectPhotoFormat(Buffer.from('not a picture')), null);
-  // A cut-off file has a good header but cannot be decoded; it must not replace a good original
+  // A cut-off file has a good header but cannot be decoded; it must not be stored
   const noisy = (format: 'jpeg' | 'png') => sharp({ create: { width: 300, height: 300, channels: 3, background: '#808080', noise: { type: 'gaussian', mean: 128, sigma: 60 } } })[format]().toBuffer();
   for (const format of ['jpeg', 'png'] as const) {
     const whole = await noisy(format);
@@ -122,112 +128,151 @@ async function main() {
   }
   print('Test 3 OK');
 
-  // Test 4: attach, find by token, expire
-  print('Test 4: attach and link lookup');
-  const first = newPhotoFileName('jpg');
-  fs.writeFileSync(path.join(photoDir, first), await make('jpeg'));
-  const attached = attachPhoto(db, id, first, now);
-  assert.ok(attached && attached.oldFile === null);
-  assert.ok(/^[A-Za-z0-9_-]{43}$/.test(attached.token), 'a 256-bit token');
-  const stored = db.prepare('SELECT photo_token_hash AS h FROM santa_photo_signups WHERE id = ?').get(id) as { h: string };
-  assert.ok(stored.h && stored.h !== attached.token && !stored.h.includes(attached.token), 'only a hash is stored');
-  const hit = findPhotoByToken(db, attached.token, now);
-  assert.ok(hit.status === 'ok' && hit.file === first && hit.pictureNumber === 'IMG_0423');
-  assert.strictEqual(findPhotoByToken(db, attached.token, now).status, 'ok', 'opening the link does not use it up');
-  assert.strictEqual(findPhotoByToken(db, 'a'.repeat(43), now).status, 'invalid', 'unknown token');
+  // Test 4: several photos, one link that opens all of them
+  print('Test 4: add photos and the one link');
+  const store = async (format: 'jpeg' | 'png' = 'jpeg') => {
+    const file = newPhotoFileName(format === 'jpeg' ? 'jpg' : 'png');
+    fs.writeFileSync(path.join(photoDir, file), await make(format));
+    return file;
+  };
+  assert.strictEqual(renewPhotoLink(db, id, now), null, 'no photos, nothing for a link to open');
+  const a1 = await store();
+  const a2 = await store('png');
+  const a3 = await store();
+  assert.strictEqual(addPhoto(db, id, a1), 'ok');
+  assert.strictEqual(addPhoto(db, id, a2), 'ok');
+  assert.strictEqual(addPhoto(db, id, a3), 'ok');
+  assert.strictEqual(listSignups(db)[0].photo_count, 3);
+  assert.strictEqual(listSignups(db)[0].photo_email_status, null, 'adding photos sends nothing: no link yet');
+  assert.strictEqual(findPhotoByToken(db, 'a'.repeat(43), now).status, 'invalid');
+  const token = renewPhotoLink(db, id, now);
+  assert.ok(token && /^[A-Za-z0-9_-]{43}$/.test(token), 'a 256-bit token');
+  const stored1 = db.prepare('SELECT photo_token_hash AS h FROM santa_photo_signups WHERE id = ?').get(id) as { h: string };
+  assert.ok(stored1.h && stored1.h !== token && !stored1.h.includes(token), 'only a hash is stored');
+  const opened = findPhotoByToken(db, token, now);
+  assert.ok(opened.status === 'ok' && opened.pictureNumber === 'IMG_0423');
+  if (opened.status !== 'ok') throw new Error('unreachable');
+  assert.deepStrictEqual(opened.photos.map((p) => p.file), [a1, a2, a3], 'one link opens every photo, oldest first');
+  assert.strictEqual(findPhotoByToken(db, token, now).status, 'ok', 'opening the link does not use it up');
   assert.strictEqual(findPhotoByToken(db, 'short', now).status, 'invalid', 'wrong shape');
   assert.strictEqual(findPhotoByToken(db, undefined, now).status, 'invalid', 'missing');
-  const day = 24 * 60 * 60 * 1000;
-  assert.strictEqual(findPhotoByToken(db, attached.token, new Date(now.getTime() + (PHOTO_LINK_DAYS - 1) * day)).status, 'ok', 'works until the last day');
-  assert.strictEqual(findPhotoByToken(db, attached.token, new Date(now.getTime() + PHOTO_LINK_DAYS * day + 1000)).status, 'expired', 'expires');
-  assert.strictEqual(attachPhoto(db, 9999, first, now), null, 'unknown sign-up');
+  assert.strictEqual(findPhotoByToken(db, token, new Date(now.getTime() + (PHOTO_LINK_DAYS - 1) * day)).status, 'ok', 'works until the last day');
+  assert.strictEqual(findPhotoByToken(db, token, new Date(now.getTime() + PHOTO_LINK_DAYS * day + 1000)).status, 'expired', 'expires');
   assert.deepStrictEqual(getPhotoContact(db, id), { email: 'jo@example.com', pictureNumber: 'IMG_0423' });
   assert.strictEqual(getPhotoContact(db, 9999), null);
+  const row = listSignups(db)[0];
+  assert.ok(!JSON.stringify(row).includes(token) && !JSON.stringify(row).includes(a1) && !('photo_token_hash' in row) && !('photo_file' in row), 'the list never exposes a file name or the token');
+
+  // A photo added later joins the link the visitor already has
+  const a4 = await store();
+  assert.strictEqual(addPhoto(db, id, a4), 'ok');
+  const after = findPhotoByToken(db, token, now);
+  assert.ok(after.status === 'ok' && after.photos.length === 4, 'the same link now shows 4 photos');
+
+  // Another sign-up's link never opens these photos
+  const other = addSignup(db, v.value, '10.0.0.2').id;
+  const b1 = await store();
+  assert.strictEqual(addPhoto(db, other, b1), 'ok');
+  const otherToken = renewPhotoLink(db, other, now);
+  const otherOpened = findPhotoByToken(db, otherToken, now);
+  assert.ok(otherOpened.status === 'ok' && otherOpened.photos.length === 1 && otherOpened.photos[0].file === b1);
+  assert.ok(after.status === 'ok' && !after.photos.some((p) => p.file === b1), 'a link only opens its own sign-up\'s photos');
+
+  // The limit and unknown sign-ups
+  let last = 'ok';
+  for (let i = 0; i < PHOTOS_PER_SIGNUP_MAX - 4; i += 1) last = addPhoto(db, id, await store());
+  assert.strictEqual(last, 'ok');
+  assert.strictEqual(listSignups(db).find((r) => r.id === id)?.photo_count, PHOTOS_PER_SIGNUP_MAX);
+  assert.strictEqual(addPhoto(db, id, await store()), 'full', `the ${PHOTOS_PER_SIGNUP_MAX + 1}th photo is refused`);
+  assert.strictEqual(addPhoto(db, 9999, await store()), 'missing', 'unknown sign-up');
   print('Test 4 OK');
 
-  // Test 5: status, list never shows the file name or token, replace and renew kill the old link
-  print('Test 5: status, list, replace, renew');
-  setPhotoEmailStatus(db, id, attached.token, 'sent');
-  const row = listSignups(db)[0];
-  assert.strictEqual(row.photo_email_status, 'sent');
-  assert.ok(row.photo_uploaded_at && row.photo_expires_at);
-  assert.ok(!JSON.stringify(row).includes(attached.token) && !JSON.stringify(row).includes(first) && !('photo_token_hash' in row) && !('photo_file' in row), 'the list never exposes the file name or the token');
-  const second = newPhotoFileName('png');
-  fs.writeFileSync(path.join(photoDir, second), await make('png'));
-  const replaced = attachPhoto(db, id, second, now);
-  assert.ok(replaced && replaced.oldFile === first, 'the replaced file is handed back to delete');
-  assert.strictEqual(findPhotoByToken(db, attached.token, now).status, 'invalid', 'a replaced photo\'s old link stops working');
-  assert.strictEqual(findPhotoByToken(db, replaced.token, now).status, 'ok');
-  assert.strictEqual(deletePhotoFile(replaced.oldFile), true);
-  assert.ok(!fs.existsSync(path.join(photoDir, first)), 'old file deleted');
+  // Test 5: link status, and resend kills the old link
+  print('Test 5: status and resend');
   const statusNow = () => (db.prepare('SELECT photo_email_status AS s FROM santa_photo_signups WHERE id = ?').get(id) as { s: string | null }).s;
-  assert.strictEqual(statusNow(), 'pending', 'a replaced photo waits for its new email');
-  setPhotoEmailStatus(db, id, attached.token, 'failed');
-  assert.strictEqual(statusNow(), 'pending', 'a slow send of the OLD link cannot overwrite the new link\'s status');
-  setPhotoEmailStatus(db, id, replaced.token, 'sent');
-  assert.strictEqual(statusNow(), 'sent', 'the current link\'s result is recorded');
+  assert.strictEqual(statusNow(), 'pending', 'asking for a link marks it as being sent');
+  setPhotoEmailStatus(db, id, token, 'sent');
+  assert.strictEqual(statusNow(), 'sent');
+  // "Send only if there is no link yet" (the page's automatic first send) leaves an existing link alone
+  assert.strictEqual(renewPhotoLink(db, id, now, { onlyIfNoLink: true }), null, 'a second page finishing an upload sends nothing');
+  assert.strictEqual(findPhotoByToken(db, token, now).status, 'ok', 'and the first link still works');
+  assert.strictEqual(statusNow(), 'sent');
   const later = new Date(now.getTime() + 20 * day);
   const renewed = renewPhotoLink(db, id, later);
-  assert.ok(renewed);
-  assert.strictEqual(findPhotoByToken(db, replaced.token, later).status, 'invalid', 'resend kills the old link');
+  assert.ok(renewed && renewed !== token);
+  assert.strictEqual(findPhotoByToken(db, token, later).status, 'invalid', 'resend kills the old link');
   assert.strictEqual(findPhotoByToken(db, renewed, new Date(later.getTime() + 29 * day)).status, 'ok', 'resend gives 30 more days');
+  assert.strictEqual(statusNow(), 'pending');
+  setPhotoEmailStatus(db, id, token, 'failed');
+  assert.strictEqual(statusNow(), 'pending', 'a slow send of the OLD link cannot overwrite the new link\'s status');
+  setPhotoEmailStatus(db, id, renewed, 'sent');
+  assert.strictEqual(statusNow(), 'sent', 'the current link\'s result is recorded');
   assert.strictEqual(renewPhotoLink(db, 9999), null, 'no such sign-up');
-  assert.strictEqual(renewPhotoLink(db, addSignup(db, v.value, '10.0.0.2').id), null, 'no photo, nothing to link');
   print('Test 5 OK');
 
-  // Test 6: remove one photo, and the photos of archived sign-ups
-  print('Test 6: remove');
-  assert.strictEqual(removePhoto(db, id, () => false), 'failed', 'a file that cannot be deleted is reported');
-  assert.strictEqual(findPhotoByToken(db, renewed, later).status, 'ok', 'and its record is kept so it can be retried');
-  assert.ok(fs.existsSync(path.join(photoDir, second)));
-  assert.strictEqual(removePhoto(db, id), 'removed');
-  assert.strictEqual(removePhoto(db, id), 'none', 'nothing left to remove');
-  assert.strictEqual(findPhotoByToken(db, renewed, later).status, 'invalid', 'a removed photo\'s link stops working');
-  assert.ok(!fs.existsSync(path.join(photoDir, second)), 'the file is deleted');
+  // Test 6: remove all of a sign-up's photos
+  print('Test 6: removePhotos');
+  assert.strictEqual(removePhotos(db, id, () => false), 'failed', 'files that cannot be deleted are reported');
+  assert.strictEqual(listSignups(db).find((r) => r.id === id)?.photo_count, PHOTOS_PER_SIGNUP_MAX, 'and their records are kept so it can be retried');
+  assert.strictEqual(findPhotoByToken(db, renewed, later).status, 'ok');
+  const recorded = (db.prepare('SELECT file FROM santa_photo_files WHERE signup_id = ?').all(id) as { file: string }[]).map((r) => r.file);
+  assert.strictEqual(recorded.length, PHOTOS_PER_SIGNUP_MAX);
+  // The first file "cannot be deleted"; every other one really is
+  const failFirst = (() => { let first = true; return (file: string) => { if (first) { first = false; return false; } return deletePhotoFile(file); }; })();
+  assert.strictEqual(removePhotos(db, id, failFirst), 'failed');
+  assert.strictEqual(listSignups(db).find((r) => r.id === id)?.photo_count, 1, 'the ones that could be deleted are gone, the other is kept');
+  const stillOpen = findPhotoByToken(db, renewed, later);
+  assert.ok(stillOpen.status === 'ok' && stillOpen.photos.length === 1, 'the link stays while a photo is left');
+  assert.strictEqual(removePhotos(db, id), 'removed');
+  assert.strictEqual(removePhotos(db, id), 'none', 'nothing left to remove');
+  for (const file of recorded) assert.ok(!fs.existsSync(path.join(photoDir, file)), 'the files are deleted');
+  assert.strictEqual(findPhotoByToken(db, renewed, later).status, 'invalid', 'with no photos left the link stops working');
+  assert.strictEqual(statusNow(), null, 'and the sign-up has no link status');
   setPhotoEmailStatus(db, id, renewed, 'sent');
-  assert.strictEqual(statusNow(), null, 'a late send result cannot bring a removed photo back');
-  assert.strictEqual(listSignups(db).find((r) => r.id === id)?.photo_uploaded_at, null);
-
-  const a = addSignup(db, v.value, '10.0.0.3').id;
-  const b = addSignup(db, v.value, '10.0.0.3').id;
-  const fa = newPhotoFileName('jpg');
-  const fb = newPhotoFileName('jpg');
-  fs.writeFileSync(path.join(photoDir, fa), 'x');
-  fs.writeFileSync(path.join(photoDir, fb), 'x');
-  const ta = attachPhoto(db, a, fa, now);
-  const tb = attachPhoto(db, b, fb, now);
-  assert.ok(ta && tb);
-  setArchived(db, a, true);
-  assert.deepStrictEqual(removeArchivedPhotos(db, () => false), { deleted: 0, failed: 1 }, 'failed deletes are counted');
-  assert.strictEqual(findPhotoByToken(db, ta.token, now).status, 'ok', 'and keep their records for a retry');
-  assert.deepStrictEqual(removeArchivedPhotos(db), { deleted: 1, failed: 0 }, 'only the archived sign-up\'s photo');
-  assert.ok(!fs.existsSync(path.join(photoDir, fa)) && fs.existsSync(path.join(photoDir, fb)), 'only that file is deleted');
-  assert.strictEqual(findPhotoByToken(db, ta.token, now).status, 'invalid');
-  assert.strictEqual(findPhotoByToken(db, tb.token, now).status, 'ok', 'active sign-ups keep theirs');
-  assert.ok(listSignups(db, { archived: true }).some((r) => r.id === a), 'the archived sign-up itself stays');
-  assert.strictEqual(archiveAllActive(db) >= 1, true);
+  assert.strictEqual(statusNow(), null, 'a late send result cannot bring a removed link back');
+  assert.ok(fs.existsSync(path.join(photoDir, b1)), 'another sign-up\'s photo is untouched');
   print('Test 6 OK');
 
-  // Test 7: the link and the email
-  print('Test 7: link and email');
+  // Test 7: photos of archived sign-ups
+  print('Test 7: removeArchivedPhotos');
+  const c = addSignup(db, v.value, '10.0.0.3').id;
+  const c1 = await store();
+  const c2 = await store();
+  assert.strictEqual(addPhoto(db, c, c1), 'ok');
+  assert.strictEqual(addPhoto(db, c, c2), 'ok');
+  const cToken = renewPhotoLink(db, c, now, { onlyIfNoLink: true });
+  assert.ok(cToken, 'a sign-up with photos and no link gets its first link');
+  assert.strictEqual(renewPhotoLink(db, c, now, { onlyIfNoLink: true }), null, 'but only once');
+  setArchived(db, c, true);
+  assert.deepStrictEqual(removeArchivedPhotos(db, () => false), { deleted: 0, failed: 2 }, 'failed deletes are counted per photo');
+  assert.strictEqual(findPhotoByToken(db, cToken, now).status, 'ok', 'and keep their records for a retry');
+  assert.deepStrictEqual(removeArchivedPhotos(db), { deleted: 2, failed: 0 });
+  assert.ok(!fs.existsSync(path.join(photoDir, c1)) && !fs.existsSync(path.join(photoDir, c2)), 'files deleted');
+  assert.strictEqual(findPhotoByToken(db, cToken, now).status, 'invalid', 'the link stops working');
+  assert.ok(fs.existsSync(path.join(photoDir, b1)), 'active sign-ups keep their photos');
+  assert.ok(listSignups(db, { archived: true }).some((r) => r.id === c), 'the archived sign-up itself stays');
+  print('Test 7 OK');
+
+  // Test 8: the link and the email
+  print('Test 8: link and email');
   assert.strictEqual(photoDownloadUrl('https://show.example.com/', 'tok'), 'https://show.example.com/santa-photos/download?token=tok');
   const mail = createPhotoReadyEmail("Joe's <b>Lights</b>", 'IMG_0423', 'https://show.example.com/santa-photos/download?token=abc&x=1', PHOTO_LINK_DAYS);
   assert.ok(mail.text.includes('https://show.example.com/santa-photos/download?token=abc&x=1'), 'the plain-text link is as made');
   assert.ok(mail.html.includes('token=abc&amp;x=1'), 'the HTML link is escaped');
   assert.ok(!mail.html.includes('<b>Lights</b>'), 'site name escaped');
   assert.ok(mail.text.includes(String(PHOTO_LINK_DAYS)) && mail.text.includes('IMG_0423'));
-  assert.ok(!/Smith|555|example\.com\/?$/.test(mail.text.replace(/https:\/\/show\.example\.com\S*/g, '')), 'no name or phone goes into the message');
+  assert.ok(!/Smith|555/.test(mail.text), 'no name or phone goes into the message');
   assert.ok(!createPhotoReadyEmail('Lights\r\nBcc: x@y.com', '7', 'https://x.test', 30).subject.includes('\n'), 'no line break in the subject');
-  print('Test 7 OK');
+  print('Test 8 OK');
 
-  // Test 8: the per-IP limit on opening and downloading
-  print('Test 8: allowPhotoAttempt');
+  // Test 9: the per-IP limit on downloading
+  print('Test 9: allowPhotoAttempt');
   const t0 = 1_000_000;
-  for (let i = 0; i < 30; i += 1) assert.ok(allowPhotoAttempt('9.9.9.9', t0), `attempt ${i + 1} allowed`);
-  assert.strictEqual(allowPhotoAttempt('9.9.9.9', t0 + 1000), false, 'the 31st is refused');
+  for (let i = 0; i < 100; i += 1) assert.ok(allowPhotoAttempt('9.9.9.9', t0), `attempt ${i + 1} allowed`);
+  assert.strictEqual(allowPhotoAttempt('9.9.9.9', t0 + 1000), false, 'the 101st is refused');
   assert.ok(allowPhotoAttempt('8.8.8.8', t0 + 1000), 'another visitor is not affected');
   assert.ok(allowPhotoAttempt('9.9.9.9', t0 + 11 * 60 * 1000), 'allowed again after the window');
-  print('Test 8 OK');
+  print('Test 9 OK');
 
   if (saved === undefined) delete process.env.SANTA_PHOTOS_DIR; else process.env.SANTA_PHOTOS_DIR = saved;
   print('All tests passed');

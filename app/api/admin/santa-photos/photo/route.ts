@@ -1,27 +1,24 @@
-// API Route: the photo for a Pictures with Santa sign-up (admin only)
-//   POST   multipart { id, file }: keep the original, make a new private link and email it to the visitor
-//   DELETE ?id=N: remove the photo (the sign-up stays)
+// API Route: the photos for a Pictures with Santa sign-up (admin only)
+//   POST   multipart { id, file }: keep the original as one more photo of that sign-up (the page sends several,
+//          one request each, and then asks once for the link to be emailed: PATCH resendPhoto in ../route.ts)
+//   DELETE ?id=N: remove all of the sign-up's photos (the sign-up stays)
 
-import { NextRequest, NextResponse, after } from 'next/server';
+import { NextRequest, NextResponse } from 'next/server';
 import { writeFile } from 'fs/promises';
 import path from 'path';
 import db from '@/lib/database';
 import { requireAdminWithRateLimit } from '@/lib/auth-helpers';
-import { sendSantaPhotoReady } from '@/lib/email-service';
 import {
-  attachPhoto,
+  addPhoto,
   deletePhotoFile,
   detectPhotoFormat,
   ensurePhotosDir,
   getPhotoContact,
   newPhotoFileName,
-  PHOTO_LINK_DAYS,
   PHOTO_MAX_BYTES,
-  photoDownloadUrl,
-  removePhoto,
-  setPhotoEmailStatus,
+  PHOTOS_PER_SIGNUP_MAX,
+  removePhotos,
 } from '@/lib/santa-photos';
-import { getSetting } from '@/lib/settings';
 
 async function checkAdmin(request: NextRequest): Promise<NextResponse | null> {
   try {
@@ -38,13 +35,6 @@ export async function POST(request: NextRequest) {
   if (denied) return denied;
 
   try {
-    // The link in the email must point at the public site, never at the request's Host header
-    const baseUrl = process.env.NEXTAUTH_URL;
-    if (!baseUrl) {
-      console.error('[Santa photos] NEXTAUTH_URL is not set - cannot build the download link');
-      return NextResponse.json({ error: 'NEXTAUTH_URL is not set, so the download link cannot be made.' }, { status: 500 });
-    }
-
     const form = await request.formData().catch(() => null);
     const id = Number(form?.get('id'));
     const file = form?.get('file');
@@ -57,8 +47,7 @@ export async function POST(request: NextRequest) {
     if (file.size > PHOTO_MAX_BYTES) {
       return NextResponse.json({ error: `That file is too large (the limit is ${PHOTO_MAX_BYTES / 1024 / 1024} MB).` }, { status: 400 });
     }
-    const contact = getPhotoContact(db, id);
-    if (!contact) {
+    if (!getPhotoContact(db, id)) {
       return NextResponse.json({ error: 'Sign-up not found' }, { status: 404 });
     }
 
@@ -77,37 +66,23 @@ export async function POST(request: NextRequest) {
 
     // A name of its own: nothing from the upload ends up in the path. 'wx' refuses to write over a file.
     const fileName = newPhotoFileName(extension);
-    let attached: ReturnType<typeof attachPhoto>;
+    let result: ReturnType<typeof addPhoto>;
     try {
       await writeFile(path.join(dir, fileName), buffer, { flag: 'wx' });
-      attached = attachPhoto(db, id, fileName);
+      result = addPhoto(db, id, fileName);
     } catch (error) {
       // A half-written file nothing points at. Not on EEXIST: that file is someone else's, not this request's.
       if ((error as NodeJS.ErrnoException).code !== 'EEXIST') deletePhotoFile(fileName);
       throw error;
     }
-    if (!attached) {
+    if (result === 'full') {
+      deletePhotoFile(fileName);
+      return NextResponse.json({ error: `A sign-up can hold ${PHOTOS_PER_SIGNUP_MAX} photos. Remove the photos to start over.` }, { status: 409 });
+    }
+    if (result === 'missing') {
       deletePhotoFile(fileName);
       return NextResponse.json({ error: 'Sign-up not found' }, { status: 404 });
     }
-    // The replaced file is no longer used by anything; if it cannot be deleted now, deletePhotoFile logs it
-    deletePhotoFile(attached.oldFile);
-
-    // After the answer is sent, so the operator is not kept waiting on the mail server. A failed email
-    // never loses the photo: it is flagged, and "Resend link" tries again.
-    const siteName = getSetting('site_name') ?? '';
-    const { token } = attached;
-    const downloadUrl = photoDownloadUrl(baseUrl, token);
-    after(async () => {
-      const sent = await sendSantaPhotoReady({
-        email: contact.email,
-        pictureNumber: contact.pictureNumber,
-        siteName,
-        downloadUrl,
-        days: PHOTO_LINK_DAYS,
-      }).catch(() => false);
-      setPhotoEmailStatus(db, id, token, sent ? 'sent' : 'failed');
-    });
 
     return NextResponse.json({ success: true });
   } catch (error) {
@@ -125,16 +100,16 @@ export async function DELETE(request: NextRequest) {
     if (!Number.isInteger(id) || id < 1) {
       return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
     }
-    const result = removePhoto(db, id);
+    const result = removePhotos(db, id);
     if (result === 'none') {
-      return NextResponse.json({ error: 'There is no photo for that sign-up' }, { status: 404 });
+      return NextResponse.json({ error: 'There are no photos for that sign-up' }, { status: 404 });
     }
     if (result === 'failed') {
-      return NextResponse.json({ error: 'The photo file could not be deleted. Check that the photo disk is mounted and writable, then try again.' }, { status: 503 });
+      return NextResponse.json({ error: 'Some photo files could not be deleted. Check that the photo disk is mounted and writable, then try again.' }, { status: 503 });
     }
     return NextResponse.json({ success: true });
   } catch (error) {
-    console.error('Error removing a Pictures with Santa photo:', error);
-    return NextResponse.json({ error: 'Failed to remove the photo' }, { status: 500 });
+    console.error('Error removing Pictures with Santa photos:', error);
+    return NextResponse.json({ error: 'Failed to remove the photos' }, { status: 500 });
   }
 }

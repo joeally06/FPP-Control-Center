@@ -1,7 +1,8 @@
 // API Route: Pictures with Santa sign-ups (admin only)
 //   GET   list (?view=archived for the archive, ?format=csv to download)
 //   PATCH archive or restore one sign-up ({ id, archived }), or archive all active ones ({ archiveAll: true });
-//         email a new photo link ({ id, resendPhoto: true }); delete the photos of archived sign-ups ({ deleteArchivedPhotos: true })
+//         email a new photo link ({ id, resendPhoto: true }), or only a first one ({ id, sendPhotoLink: true });
+//         delete the photos of archived sign-ups ({ deleteArchivedPhotos: true })
 
 import { NextRequest, NextResponse, after } from 'next/server';
 import db from '@/lib/database';
@@ -67,8 +68,8 @@ export async function PATCH(request: NextRequest) {
     if (typeof body !== 'object' || body === null || Array.isArray(body)) {
       return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
     }
-    const { id, archived, archiveAll, resendPhoto, deleteArchivedPhotos } = body as {
-      id?: unknown; archived?: unknown; archiveAll?: unknown; resendPhoto?: unknown; deleteArchivedPhotos?: unknown;
+    const { id, archived, archiveAll, resendPhoto, sendPhotoLink, deleteArchivedPhotos } = body as {
+      id?: unknown; archived?: unknown; archiveAll?: unknown; resendPhoto?: unknown; sendPhotoLink?: unknown; deleteArchivedPhotos?: unknown;
     };
 
     if (archiveAll === true) {
@@ -79,7 +80,9 @@ export async function PATCH(request: NextRequest) {
       return NextResponse.json({ success: true, ...removeArchivedPhotos(db) });
     }
 
-    if (resendPhoto === true) {
+    // resendPhoto: always a new link (the old one stops working). sendPhotoLink: only if the sign-up has no link
+    // yet, decided here and not by the page, so two pages finishing an upload together email one link.
+    if (resendPhoto === true || sendPhotoLink === true) {
       if (typeof id !== 'number' || !Number.isInteger(id) || id < 1) {
         return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
       }
@@ -89,8 +92,13 @@ export async function PATCH(request: NextRequest) {
         return NextResponse.json({ error: 'NEXTAUTH_URL is not set, so the download link cannot be made.' }, { status: 500 });
       }
       const contact = getPhotoContact(db, id);
-      const token = contact ? renewPhotoLink(db, id) : null;
-      if (!contact || !token) {
+      const token = contact ? renewPhotoLink(db, id, new Date(), { onlyIfNoLink: sendPhotoLink === true }) : null;
+      if (!contact) {
+        return NextResponse.json({ error: 'Sign-up not found' }, { status: 404 });
+      }
+      if (!token) {
+        // A link already exists (or there is nothing to send): nothing is emailed
+        if (sendPhotoLink === true) return NextResponse.json({ success: true, sent: false });
         return NextResponse.json({ error: 'There is no photo for that sign-up' }, { status: 404 });
       }
       const siteName = getSetting('site_name') ?? '';
@@ -105,7 +113,7 @@ export async function PATCH(request: NextRequest) {
         }).catch(() => false);
         setPhotoEmailStatus(db, id, token, sent ? 'sent' : 'failed');
       });
-      return NextResponse.json({ success: true });
+      return NextResponse.json({ success: true, sent: true });
     }
 
     if (typeof id !== 'number' || !Number.isInteger(id) || id < 1 || typeof archived !== 'boolean') {

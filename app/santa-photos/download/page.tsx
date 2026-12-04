@@ -4,13 +4,13 @@ import db from '@/lib/database';
 import { findPhotoByToken } from '@/lib/santa-photos';
 
 export const metadata: Metadata = {
-  title: 'Your picture with Santa',
+  title: 'Your pictures with Santa',
   robots: { index: false, follow: false },
 };
 
-// Opened from the "your picture is ready" email. This page only shows the picture number; the file is
-// sent by /api/santa-photos/download when the button is pressed, so mail scanners that pre-fetch links
-// don't download it.
+// Opened from the "your pictures are ready" email. This page only shows the picture number and a button for
+// each photo; a file is sent by /api/santa-photos/download when its button is pressed, so mail scanners that
+// pre-fetch links don't download anything.
 export default async function SantaPhotoDownloadPage({
   searchParams,
 }: {
@@ -18,6 +18,7 @@ export default async function SantaPhotoDownloadPage({
 }) {
   const { token } = await searchParams;
   const found = findPhotoByToken(db, token);
+  const safeToken = encodeURIComponent(typeof token === 'string' ? token : '');
 
   return (
     <div className="flex flex-1 items-center justify-center bg-linear-to-b from-[#1a472a] to-[#0f2a19] p-4">
@@ -29,18 +30,26 @@ export default async function SantaPhotoDownloadPage({
         <div className="space-y-5 p-8 text-gray-800">
           {found.status === 'ok' ? (
             <>
-              <p className="text-xl font-semibold text-green-700">Your picture is ready! ✨</p>
+              <p className="text-xl font-semibold text-green-700">
+                {found.photos.length === 1 ? 'Your picture is ready!' : 'Your pictures are ready!'} ✨
+              </p>
               <p>
                 Picture number<br />
                 <strong className="text-3xl text-green-800">{found.pictureNumber}</strong>
               </p>
-              <a
-                href={`/api/santa-photos/download?token=${encodeURIComponent(typeof token === 'string' ? token : '')}`}
-                className="inline-block rounded-full bg-linear-to-r from-red-600 to-green-600 px-8 py-4 text-xl font-bold text-white shadow-lg transition hover:shadow-xl"
-              >
-                🎁 Download my picture
-              </a>
-              <p className="text-sm text-gray-600">It is the full-size picture, good for printing.</p>
+              <ul className="space-y-3">
+                {found.photos.map((photo, index) => (
+                  <li key={photo.id}>
+                    <a
+                      href={`/api/santa-photos/download?token=${safeToken}&photo=${photo.id}`}
+                      className="inline-block rounded-full bg-linear-to-r from-red-600 to-green-600 px-8 py-4 text-xl font-bold text-white shadow-lg transition hover:shadow-xl"
+                    >
+                      🎁 {found.photos.length === 1 ? 'Download my picture' : `Download picture ${index + 1}`}
+                    </a>
+                  </li>
+                ))}
+              </ul>
+              <p className="text-sm text-gray-600">These are the full-size pictures, good for printing.</p>
             </>
           ) : (
             <p className="rounded-lg border-2 border-red-500 bg-red-50 p-4 font-semibold text-red-800">

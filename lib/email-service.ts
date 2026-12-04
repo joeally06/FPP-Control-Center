@@ -499,7 +499,7 @@ export async function sendSantaPhotoReceipt(params: { email: string; pictureNumb
 }
 
 /**
- * "Your picture is ready" email with the private download link.
+ * "Your pictures are ready" email with the private download link.
  * ✅ SECURITY: fixed wording plus the picture number, the link and the number of days it works — no typed
  * text other than the picture number (checked when the sign-up was saved). The link is built by the server.
  */
@@ -510,13 +510,13 @@ export function createPhotoReadyEmail(siteName: string, pictureNumber: string, d
   const safeNumber = escapeHtml(number);
   const safeUrl = escapeHtml(downloadUrl);
 
-  const subject = `Your picture with Santa is ready - ${name}`;
+  const subject = `Your Pictures with Santa are ready - ${name}`;
   const text = [
-    `Your picture with Santa from ${name} is ready!`,
+    `Your Pictures with Santa from ${name} are ready!`,
     '',
     `Your picture number is: ${number}`,
     '',
-    `Download the full-size picture here (the link works for ${days} days):`,
+    `Download your full-size pictures here (the link works for ${days} days):`,
     downloadUrl,
     '',
     "If this wasn't you, just ignore this email.",
@@ -531,11 +531,11 @@ export function createPhotoReadyEmail(siteName: string, pictureNumber: string, d
 </head>
 <body style="margin:0;padding:24px;background:#1a472a;font-family:Georgia,'Times New Roman',serif;">
   <div style="max-width:560px;margin:0 auto;background:#ffffff;border-radius:12px;border:4px solid #c41e3a;padding:32px;color:#333333;line-height:1.6;">
-    <h1 style="margin:0 0 16px;color:#c41e3a;font-size:26px;text-align:center;">🎅 Your picture is ready!</h1>
-    <p>Your picture with Santa from <strong>${safeName}</strong> is ready to download.</p>
+    <h1 style="margin:0 0 16px;color:#c41e3a;font-size:26px;text-align:center;">🎅 Your pictures are ready!</h1>
+    <p>Your Pictures with Santa from <strong>${safeName}</strong> are ready to download.</p>
     <p style="text-align:center;margin:24px 0;font-size:20px;">Your picture number<br><strong style="font-size:28px;color:#1a472a;">${safeNumber}</strong></p>
-    <p style="text-align:center;margin:24px 0;"><a href="${safeUrl}" style="display:inline-block;background:#c41e3a;color:#ffffff;text-decoration:none;font-weight:bold;padding:14px 28px;border-radius:999px;">Get my picture</a></p>
-    <p style="font-size:13px;color:#666666;">It is the full-size picture, good for printing. The link works for ${days} days.</p>
+    <p style="text-align:center;margin:24px 0;"><a href="${safeUrl}" style="display:inline-block;background:#c41e3a;color:#ffffff;text-decoration:none;font-weight:bold;padding:14px 28px;border-radius:999px;">Get my pictures</a></p>
+    <p style="font-size:13px;color:#666666;">They are the full-size pictures, good for printing. The link works for ${days} days.</p>
     <p style="font-size:13px;color:#666666;">If this wasn't you, just ignore this email.</p>
   </div>
 </body>
@@ -545,7 +545,7 @@ export function createPhotoReadyEmail(siteName: string, pictureNumber: string, d
 }
 
 /**
- * Send the "your picture is ready" email for a Pictures with Santa sign-up
+ * Send the "your pictures are ready" email for a Pictures with Santa sign-up
  */
 export async function sendSantaPhotoReady(params: { email: string; pictureNumber: string; siteName: string; downloadUrl: string; days: number }): Promise<boolean> {
   try {

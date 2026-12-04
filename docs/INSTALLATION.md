@@ -1496,7 +1496,7 @@ SMTP_PASS=your-app-password
 #   sudo chmod 750 /mnt/santa-photos/photos
 # The folder must already exist: if the disk is not mounted, photo uploads fail with an error instead of
 # filling the system disk. Photos are not part of the database backups in ./backups; copy this folder
-# yourself if losing them would matter. Uploads are limited to 25 MB each (JPEG, PNG or WebP).
+# yourself if losing them would matter. Each photo is limited to 25 MB (JPEG, PNG or WebP), and one sign-up holds up to 10.
 # SANTA_PHOTOS_DIR=/mnt/santa-photos/photos
 
 # Secret used to hash visitor IP addresses and emails in analytics and logs.
