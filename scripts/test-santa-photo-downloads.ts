@@ -15,8 +15,10 @@ import {
   getPhotoContact,
   isInside,
   listSignups,
+  makePhotoThumbnail,
   newPhotoFileName,
   PHOTO_LINK_DAYS,
+  PHOTO_THUMB_PIXELS,
   PHOTOS_PER_SIGNUP_MAX,
   photoDownloadUrl,
   photoFilePath,
@@ -127,6 +129,23 @@ async function main() {
     assert.strictEqual(await detectPhotoFormat(whole.subarray(0, Math.floor(whole.length / 2))), null, `a cut-off ${format} is refused`);
   }
   print('Test 3 OK');
+
+  // Test 3b: the preview shown on the download page
+  print('Test 3b: makePhotoThumbnail');
+  const wide = path.join(photoDir, newPhotoFileName('jpg'));
+  // A phone photo: stored sideways with an orientation tag that says "turn 90 degrees" (shown as 600 wide, 1200 tall)
+  fs.writeFileSync(wide, await sharp({ create: { width: 1200, height: 600, channels: 3, background: '#c41e3a' } }).jpeg().withMetadata({ orientation: 6 }).toBuffer());
+  const thumb = await makePhotoThumbnail(wide);
+  const thumbInfo = await sharp(thumb).metadata();
+  assert.strictEqual(thumbInfo.format, 'jpeg', 'always a JPEG');
+  assert.deepStrictEqual([thumbInfo.width, thumbInfo.height], [PHOTO_THUMB_PIXELS / 2, PHOTO_THUMB_PIXELS], 'upright, longest side is the preview size');
+  assert.ok(thumb.length < 100_000, 'a small file, nowhere near the size of an original');
+  const tiny = path.join(photoDir, newPhotoFileName('png'));
+  fs.writeFileSync(tiny, await make('png'));
+  const tinyInfo = await sharp(await makePhotoThumbnail(tiny)).metadata();
+  assert.deepStrictEqual([tinyInfo.width, tinyInfo.height], [8, 8], 'a small picture is not blown up');
+  await assert.rejects(makePhotoThumbnail(path.join(photoDir, 'missing.jpg')), 'a missing file is an error the route turns into 503');
+  print('Test 3b OK');
 
   // Test 4: several photos, one link that opens all of them
   print('Test 4: add photos and the one link');

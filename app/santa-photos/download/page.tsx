@@ -40,6 +40,13 @@ export default async function SantaPhotoDownloadPage({
               <ul className="space-y-3">
                 {found.photos.map((photo, index) => (
                   <li key={photo.id}>
+                    {/* eslint-disable-next-line @next/next/no-img-element -- a preview made by our own download route, not an optimizable static image */}
+                    <img
+                      src={`/api/santa-photos/download?token=${safeToken}&photo=${photo.id}&size=thumb`}
+                      alt={`Picture ${index + 1} of ${found.photos.length}`}
+                      loading="lazy"
+                      className="mx-auto mb-3 max-h-64 max-w-full rounded-lg border-2 border-yellow-400 object-contain"
+                    />
                     <a
                       href={`/api/santa-photos/download?token=${safeToken}&photo=${photo.id}`}
                       className="inline-block rounded-full bg-linear-to-r from-red-600 to-green-600 px-8 py-4 text-xl font-bold text-white shadow-lg transition hover:shadow-xl"

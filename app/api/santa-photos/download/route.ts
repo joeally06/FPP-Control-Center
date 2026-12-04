@@ -1,22 +1,35 @@
 // API Route: download a Pictures with Santa photo (public, by the private link in the email)
-//   GET ?token=...&photo=ID  streams that photo's original file as a download (the photo must belong to the link's sign-up)
+//   GET ?token=...&photo=ID            streams that photo's original file as a download (the photo must belong to the link's sign-up)
+//   GET ?token=...&photo=ID&size=thumb a small preview picture of it, shown on the download page
 
 import { NextRequest, NextResponse } from 'next/server';
 import { open } from 'fs/promises';
 import { Readable } from 'stream';
 import db from '@/lib/database';
 import { getClientIP } from '@/lib/rate-limit';
-import { allowPhotoAttempt, findPhotoByToken, PHOTO_CONTENT_TYPES, photoFilePath } from '@/lib/santa-photos';
+import { allowPhotoAttempt, findPhotoByToken, makePhotoThumbnail, PHOTO_CONTENT_TYPES, photoFilePath } from '@/lib/santa-photos';
 
 const NOT_FOUND = { error: 'This link is not valid or has expired.' };
+const NOT_AVAILABLE = { error: 'This picture is not available right now. Please try again later.' };
+
+/** The file's path, or null when the photo folder is not there (the disk is not mounted): "not available", not a server error */
+function pathOrNull(file: string): string | null {
+  try {
+    return photoFilePath(file);
+  } catch {
+    return null;
+  }
+}
 
 export async function GET(request: NextRequest) {
   try {
-    if (!allowPhotoAttempt(getClientIP(request))) {
+    const params = new URL(request.url).searchParams;
+    const wantsThumb = params.get('size') === 'thumb';
+    // Previews have an allowance of their own, so a page with ten of them does not use up the downloads
+    if (!allowPhotoAttempt(wantsThumb ? `thumb:${getClientIP(request)}` : getClientIP(request))) {
       return NextResponse.json({ error: 'Too many tries. Please wait a few minutes and try again.' }, { status: 429 });
     }
 
-    const params = new URL(request.url).searchParams;
     const found = findPhotoByToken(db, params.get('token'));
     const photoId = Number(params.get('photo'));
     const index = found.status === 'ok' ? found.photos.findIndex((p) => p.id === photoId) : -1;
@@ -25,16 +38,30 @@ export async function GET(request: NextRequest) {
     }
     const photo = found.photos[index];
 
+    if (wantsThumb) {
+      const thumbPath = pathOrNull(photo.file);
+      const thumb = thumbPath ? await makePhotoThumbnail(thumbPath).catch(() => null) : null;
+      if (!thumb) return NextResponse.json(NOT_AVAILABLE, { status: 503 });
+      return new NextResponse(new Uint8Array(thumb), {
+        headers: {
+          'Content-Type': 'image/jpeg',
+          'Content-Length': String(thumb.length),
+          'Cache-Control': 'private, no-store',
+          'X-Robots-Tag': 'noindex',
+        },
+      });
+    }
+
     // One open handle for both the size and the bytes, so a file removed in between cannot break the response
-    const filePath = photoFilePath(photo.file);
+    const filePath = pathOrNull(photo.file);
     const handle = filePath ? await open(filePath, 'r').catch(() => null) : null;
     if (!handle) {
-      return NextResponse.json({ error: 'This picture is not available right now. Please try again later.' }, { status: 503 });
+      return NextResponse.json(NOT_AVAILABLE, { status: 503 });
     }
     const { size } = await handle.stat().catch(() => ({ size: -1 }));
     if (size < 0) {
       await handle.close().catch(() => undefined);
-      return NextResponse.json({ error: 'This picture is not available right now. Please try again later.' }, { status: 503 });
+      return NextResponse.json(NOT_AVAILABLE, { status: 503 });
     }
 
     const extension = photo.file.split('.').pop() ?? 'jpg';

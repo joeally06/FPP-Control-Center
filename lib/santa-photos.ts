@@ -266,6 +266,22 @@ export async function detectPhotoFormat(buffer: Buffer): Promise<'jpg' | 'png' |
   }
 }
 
+/** Longest side of the preview shown on the download page */
+export const PHOTO_THUMB_PIXELS = 480;
+
+/**
+ * A small preview JPEG of a stored photo: turned the right way up from its EXIF orientation, and re-encoded, so
+ * what a visitor's browser shows is never the uploaded file itself. Made when asked (JPEGs are shrunk while
+ * they are read, so it is quick) and not stored, so there is nothing more to delete with the photo.
+ */
+export async function makePhotoThumbnail(filePath: string): Promise<Buffer> {
+  return sharp(filePath, { limitInputPixels: PHOTO_MAX_PIXELS })
+    .rotate()
+    .resize(PHOTO_THUMB_PIXELS, PHOTO_THUMB_PIXELS, { fit: 'inside', withoutEnlargement: true })
+    .jpeg({ quality: 75 })
+    .toBuffer();
+}
+
 function newToken(): string {
   return crypto.randomBytes(32).toString('base64url');
 }
