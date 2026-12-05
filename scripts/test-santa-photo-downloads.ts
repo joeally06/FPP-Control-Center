@@ -8,15 +8,18 @@ import {
   addPhoto,
   addSignup,
   allowPhotoAttempt,
+  deleteArchivedYear,
   deletePhotoFile,
   detectPhotoFormat,
   ensurePhotosDir,
   findPhotoByToken,
   getPhotoContact,
   isInside,
+  listArchiveYears,
   listSignups,
   makePhotoThumbnail,
   newPhotoFileName,
+  parseYear,
   PHOTO_LINK_DAYS,
   PHOTO_THUMB_PIXELS,
   PHOTO_LINK_MESSAGES,
@@ -28,7 +31,9 @@ import {
   renewPhotoLink,
   setArchived,
   setPhotoEmailStatus,
+  signupYear,
   validateSignup,
+  yearBounds,
 } from '../lib/santa-photos';
 
 function print(msg: string) {
@@ -326,6 +331,76 @@ async function main() {
   assert.ok(allowPhotoAttempt('8.8.8.8', t0 + 1000), 'another visitor is not affected');
   assert.ok(allowPhotoAttempt('9.9.9.9', t0 + 11 * 60 * 1000), 'allowed again after the window');
   print('Test 9 OK');
+
+  // Test 10: the archive is kept apart by year
+  print('Test 10: archive years');
+  // A sign-up belongs to the year it was made on the show's clock (here America/Chicago, UTC-6 in winter)
+  assert.strictEqual(signupYear('2027-01-01 03:00:00', 'America/Chicago'), 2026, '9 pm on December 31 stays in that year');
+  assert.strictEqual(signupYear('2026-01-01 05:59:59', 'America/Chicago'), 2025, 'the last second of the old year');
+  assert.strictEqual(signupYear('2026-01-01 06:00:00', 'America/Chicago'), 2026, 'the first second of the new year');
+  assert.deepStrictEqual(yearBounds(2026, 'America/Chicago'), { start: '2026-01-01 06:00:00', end: '2027-01-01 06:00:00' });
+  assert.strictEqual(signupYear('not a date'), null, 'an unreadable date belongs to no year');
+  // Neighbouring years meet exactly, even in a zone that skipped a midnight (no overlap, no gap)
+  for (const zone of ['America/Chicago', 'Asia/Khandyga', 'Pacific/Apia']) {
+    for (let y = 2003; y < 2031; y += 1) {
+      assert.strictEqual(yearBounds(y, zone).end, yearBounds(y + 1, zone).start, `${zone} ${y} meets ${y + 1}`);
+    }
+  }
+  // What counts as a year in a request: "all years" only when it is left out; anything odd is refused, never read as "all"
+  assert.strictEqual(parseYear(undefined), undefined, 'left out = no year given');
+  for (const good of [2026, '2026', 2000, '2100']) assert.strictEqual(parseYear(good), Number(good), `${String(good)} is a year`);
+  for (const bad of [null, '', '2e3', [2026], 2026.5, '+2026', ' 2026', '026', 1999, 2101, '1999', NaN, Infinity, true, {}, '20260']) {
+    assert.strictEqual(parseYear(bad), null, `${JSON.stringify(bad)} is refused`);
+  }
+
+  db.prepare('DELETE FROM santa_photo_files').run();
+  db.prepare('DELETE FROM santa_photo_signups').run();
+  const makeSignup = (createdAt: string, archived: boolean, label: string) => {
+    const sid = addSignup(db, { ...v.value, firstName: label }, '10.0.1.1').id;
+    db.prepare('UPDATE santa_photo_signups SET created_at = ?, archived_at = ? WHERE id = ?').run(createdAt, archived ? '2027-01-10 12:00:00' : null, sid);
+    return sid;
+  };
+  const y25 = makeSignup('2025-12-05 20:00:00', true, 'Old');
+  const y26a = makeSignup('2026-12-05 20:00:00', true, 'Newa');
+  const y26b = makeSignup('2026-12-06 20:00:00', true, 'Newb');
+  const act26 = makeSignup('2026-12-07 20:00:00', false, 'Active');
+  const f25 = await store();
+  const f26 = await store();
+  assert.strictEqual(addPhoto(db, y25, f25), 'ok');
+  assert.strictEqual(addPhoto(db, y26a, f26), 'ok');
+  const t25 = renewPhotoLink(db, y25, now);
+  const t26 = renewPhotoLink(db, y26a, now);
+  assert.ok(t25 && t26);
+
+  assert.deepStrictEqual(listArchiveYears(db), [2026, 2025], 'archived years, newest first (active sign-ups do not count)');
+  assert.deepStrictEqual(listSignups(db, { archived: true, year: 2026 }).map((r) => r.id).sort(), [y26a, y26b].sort());
+  assert.deepStrictEqual(listSignups(db, { archived: true, year: 2025 }).map((r) => r.id), [y25]);
+  assert.strictEqual(listSignups(db, { archived: true }).length, 3, 'no year: everything archived');
+  assert.deepStrictEqual(listSignups(db, { archived: true, year: 2030 }), [], 'a year with nobody in it');
+  assert.deepStrictEqual(listSignups(db).map((r) => r.id), [act26], 'the active list is separate');
+
+  // Photos of one year only
+  assert.deepStrictEqual(removeArchivedPhotos(db, undefined, 2025), { deleted: 1, failed: 0 });
+  assert.ok(!fs.existsSync(path.join(photoDir, f25)) && fs.existsSync(path.join(photoDir, f26)), 'only the 2025 photo is gone');
+  assert.strictEqual(findPhotoByToken(db, t25, now).status, 'removed');
+  assert.strictEqual(findPhotoByToken(db, t26, now).status, 'ok', 'the 2026 link still works');
+
+  // Erase one archived year for good
+  assert.deepStrictEqual(deleteArchivedYear(db, 2026, () => false), { deleted: 1, failed: 1 }, 'a sign-up whose photo could not be deleted is kept');
+  const exists = (sid: number) => db.prepare('SELECT 1 FROM santa_photo_signups WHERE id = ?').get(sid) !== undefined;
+  assert.ok(exists(y26a) && !exists(y26b), 'the one with nothing to fail on is erased, the other waits for a retry');
+  assert.deepStrictEqual(deleteArchivedYear(db, 2026), { deleted: 1, failed: 0 });
+  assert.ok(!exists(y26a) && !fs.existsSync(path.join(photoDir, f26)), 'sign-up and photo file are gone');
+  assert.strictEqual(findPhotoByToken(db, t26, now).status, 'removed', 'its link says the pictures were deleted');
+  assert.ok(exists(y25) && exists(act26), 'another year, and active sign-ups, are untouched');
+  assert.deepStrictEqual(listArchiveYears(db), [2025]);
+  assert.deepStrictEqual(deleteArchivedYear(db, 2024), { deleted: 0, failed: 0 }, 'nothing there is fine');
+  // A sign-up restored from the archive is no longer archived, so erasing its year leaves it alone
+  const y27 = makeSignup('2027-12-05 20:00:00', true, 'Back');
+  assert.strictEqual(setArchived(db, y27, false), true);
+  assert.deepStrictEqual(deleteArchivedYear(db, 2027), { deleted: 0, failed: 0 });
+  assert.ok(exists(y27));
+  print('Test 10 OK');
 
   if (saved === undefined) delete process.env.SANTA_PHOTOS_DIR; else process.env.SANTA_PHOTOS_DIR = saved;
   print('All tests passed');

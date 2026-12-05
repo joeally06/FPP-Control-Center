@@ -5,10 +5,12 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import type Database from 'better-sqlite3';
+import { DateTime } from 'luxon';
 import sharp from 'sharp';
 import validator from 'validator';
 import DOMPurify from 'isomorphic-dompurify';
 import { utcSqlToLocal } from './analytics-time';
+import { APP_TIMEZONE, parseDbTimestamp } from './time-utils';
 import { hashToken, isConfirmTokenShape, toDbTimestamp } from './santa-confirmation';
 
 type Db = Database.Database;
@@ -51,8 +53,8 @@ export type PhotoEmailStatus = 'pending' | 'sent' | 'failed';
 /** pending = being sent, skipped = the daily email limit was reached; null = saved before receipts existed */
 export type EmailStatus = 'pending' | 'sent' | 'failed' | 'skipped';
 
-/** Sign-ups accepted per IP address per hour (room for a family on one phone, stops a script) */
-export const SIGNUPS_PER_IP_PER_HOUR = 10;
+/** Sign-ups accepted per IP address per hour (room for many guests on one shared Wi-Fi or phone network, stops a script) */
+export const SIGNUPS_PER_IP_PER_HOUR = 100;
 
 /** Receipt emails sent per day for all visitors together (UTC day). Past it, sign-ups are still saved but get no email. */
 export const RECEIPT_EMAILS_PER_DAY = 200;
@@ -143,16 +145,54 @@ export function setEmailStatus(db: Db, id: number, status: EmailStatus): void {
   db.prepare('UPDATE santa_photo_signups SET email_status = ? WHERE id = ?').run(status, id);
 }
 
-/** Newest first; the active list by default, or the archived one */
-export function listSignups(db: Db, opts: { archived?: boolean } = {}): SignupRow[] {
+/**
+ * The start of a year and the start of the next one on the show's clock, as stored (UTC) timestamps. A sign-up
+ * at 9 pm on December 31 is still in that year even though it is already January in UTC.
+ */
+export function yearBounds(year: number, zone: string = APP_TIMEZONE): { start: string; end: string } {
+  // Each January 1 is built on its own, so neighbouring years always meet exactly (no overlap, no gap)
+  const startOf = (y: number) => toDbTimestamp(DateTime.fromObject({ year: y, month: 1, day: 1 }, { zone }).toUTC().toJSDate());
+  return { start: startOf(year), end: startOf(year + 1) };
+}
+
+/**
+ * A year from a request: undefined when it was left out (the caller may then mean "all years"), null when it was
+ * given but is not a plain year from 2000 to 2100 (null, "", "2e3", [2026], 2026.5 ...). Never guess: erasing
+ * and deleting depend on this.
+ */
+export function parseYear(value: unknown): number | null | undefined {
+  if (value === undefined) return undefined;
+  const year = typeof value === 'number' ? value : typeof value === 'string' && /^\d{4}$/.test(value) ? Number(value) : NaN;
+  return Number.isInteger(year) && year >= 2000 && year <= 2100 ? year : null;
+}
+
+/** The year a sign-up belongs to: the year it was made, on the show's clock */
+export function signupYear(createdAt: string, zone: string = APP_TIMEZONE): number | null {
+  return parseDbTimestamp(createdAt)?.setZone(zone).year ?? null;
+}
+
+/** Newest first; the active list by default, or the archived one; optionally only one year (see yearBounds) */
+export function listSignups(db: Db, opts: { archived?: boolean; year?: number } = {}): SignupRow[] {
+  const bounds = opts.year === undefined ? null : yearBounds(opts.year);
   return db.prepare(`
     SELECT id, first_name, last_name, email, phone, picture_number, created_at, email_status, archived_at,
            (SELECT COUNT(*) FROM santa_photo_files f WHERE f.signup_id = santa_photo_signups.id) AS photo_count,
            photo_expires_at, photo_email_status
     FROM santa_photo_signups
-    WHERE archived_at IS ${opts.archived ? 'NOT NULL' : 'NULL'}
+    WHERE archived_at IS ${opts.archived ? 'NOT NULL' : 'NULL'}${bounds ? ' AND created_at >= ? AND created_at < ?' : ''}
     ORDER BY created_at DESC, id DESC
-  `).all() as SignupRow[];
+  `).all(...(bounds ? [bounds.start, bounds.end] : [])) as SignupRow[];
+}
+
+/** The years that have archived sign-ups, newest first */
+export function listArchiveYears(db: Db): number[] {
+  const rows = db.prepare('SELECT created_at FROM santa_photo_signups WHERE archived_at IS NOT NULL').all() as { created_at: string }[];
+  const years = new Set<number>();
+  for (const row of rows) {
+    const year = signupYear(row.created_at);
+    if (year !== null) years.add(year);
+  }
+  return [...years].sort((a, b) => b - a);
 }
 
 /** Archive or restore one sign-up; false if there is no such row */
@@ -354,6 +394,32 @@ export function setPhotoEmailStatus(db: Db, id: number, token: string, status: P
   db.prepare('UPDATE santa_photo_signups SET photo_email_status = ? WHERE id = ? AND photo_token_hash = ?').run(status, id, hashToken(token));
 }
 
+/**
+ * Erase one year's ARCHIVED sign-ups for good: names, email, phone, IP address and photos. Each sign-up's photo
+ * files are deleted first, and the sign-up is only erased once none is left, so a failed file delete (disk away)
+ * keeps that sign-up to retry. Active sign-ups are never touched. Links of erased sign-ups end as 'removed'.
+ */
+export function deleteArchivedYear(db: Db, year: number, deleteFile: (file: string) => boolean = deletePhotoFile): { deleted: number; failed: number } {
+  const { start, end } = yearBounds(year);
+  const rows = db.prepare(
+    'SELECT id FROM santa_photo_signups WHERE archived_at IS NOT NULL AND created_at >= ? AND created_at < ?'
+  ).all(start, end) as { id: number }[];
+  let deleted = 0;
+  let failed = 0;
+  for (const { id } of rows) {
+    if (removePhotos(db, id, deleteFile) === 'failed') {
+      failed += 1;
+      continue;
+    }
+    // Still archived and still without photos (it may have been restored or given photos since the list was read)
+    deleted += db.prepare(`
+      DELETE FROM santa_photo_signups
+      WHERE id = ? AND archived_at IS NOT NULL AND NOT EXISTS (SELECT 1 FROM santa_photo_files WHERE signup_id = ?)
+    `).run(id, id).changes;
+  }
+  return { deleted, failed };
+}
+
 /** A sign-up with no photos left has nothing for a link to open: end the link (remembered as 'removed') and forget it */
 function clearLinkIfEmpty(db: Db, id: number): void {
   db.transaction(() => {
@@ -394,13 +460,17 @@ export function removePhotos(db: Db, id: number, deleteFile: (file: string) => b
   return failed > 0 ? 'failed' : 'removed';
 }
 
-/** Delete the photos of all archived sign-ups (the sign-ups stay). Counts photos; one whose file could not be deleted keeps its record, so it can be retried. */
-export function removeArchivedPhotos(db: Db, deleteFile: (file: string) => boolean = deletePhotoFile): { deleted: number; failed: number } {
+/**
+ * Delete the photos of archived sign-ups, all of them or only one year's (the sign-ups stay). Counts photos; one
+ * whose file could not be deleted keeps its record, so it can be retried.
+ */
+export function removeArchivedPhotos(db: Db, deleteFile: (file: string) => boolean = deletePhotoFile, year?: number): { deleted: number; failed: number } {
+  const bounds = year === undefined ? null : yearBounds(year);
   const rows = db.prepare(`
     SELECT f.id, f.file, f.signup_id
     FROM santa_photo_files f JOIN santa_photo_signups s ON s.id = f.signup_id
-    WHERE s.archived_at IS NOT NULL
-  `).all() as { id: number; file: string; signup_id: number }[];
+    WHERE s.archived_at IS NOT NULL${bounds ? ' AND s.created_at >= ? AND s.created_at < ?' : ''}
+  `).all(...(bounds ? [bounds.start, bounds.end] : [])) as { id: number; file: string; signup_id: number }[];
   let deleted = 0;
   let failed = 0;
   for (const row of rows) {

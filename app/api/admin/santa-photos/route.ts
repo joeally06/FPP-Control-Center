@@ -1,8 +1,10 @@
 // API Route: Pictures with Santa sign-ups (admin only)
-//   GET   list (?view=archived for the archive, ?format=csv to download)
+//   GET   list (?view=archived for the archive, ?year=2026 for one year, ?format=csv to download);
+//         ?years=1 lists the years that have archived sign-ups
 //   PATCH archive or restore one sign-up ({ id, archived }), or archive all active ones ({ archiveAll: true });
 //         email a new photo link ({ id, resendPhoto: true }), or only a first one ({ id, sendPhotoLink: true });
-//         delete the photos of archived sign-ups ({ deleteArchivedPhotos: true })
+//         delete the photos of archived sign-ups, all or one year's ({ deleteArchivedPhotos: true, year? })
+//   DELETE ?year=2026 erase that year's ARCHIVED sign-ups for good, photos included
 
 import { NextRequest, NextResponse, after } from 'next/server';
 import db from '@/lib/database';
@@ -11,8 +13,11 @@ import { localDateStamp } from '@/lib/analytics-time';
 import { sendSantaPhotoReady } from '@/lib/email-service';
 import {
   archiveAllActive,
+  deleteArchivedYear,
   getPhotoContact,
+  listArchiveYears,
   listSignups,
+  parseYear,
   PHOTO_LINK_DAYS,
   photoDownloadUrl,
   removeArchivedPhotos,
@@ -39,14 +44,22 @@ export async function GET(request: NextRequest) {
 
   try {
     const params = new URL(request.url).searchParams;
+    if (params.get('years') === '1') {
+      return NextResponse.json({ years: listArchiveYears(db) }, { headers: { 'Cache-Control': 'no-store' } });
+    }
     const archived = params.get('view') === 'archived';
-    const rows = listSignups(db, { archived });
+    // No year in the address means all years; a year that is there must be a plain one
+    const year = parseYear(params.get('year') ?? undefined);
+    if (year === null) {
+      return NextResponse.json({ error: 'Invalid year' }, { status: 400 });
+    }
+    const rows = listSignups(db, { archived, year });
 
     if (params.get('format') === 'csv') {
       return new NextResponse(signupsToCsv(rows), {
         headers: {
           'Content-Type': 'text/csv; charset=utf-8',
-          'Content-Disposition': `attachment; filename="santa-photos${archived ? '-archived' : ''}-${localDateStamp()}.csv"`,
+          'Content-Disposition': `attachment; filename="santa-photos${archived ? '-archived' : ''}${year ? `-${year}` : ''}-${localDateStamp()}.csv"`,
           'Cache-Control': 'no-store',
         },
       });
@@ -68,8 +81,8 @@ export async function PATCH(request: NextRequest) {
     if (typeof body !== 'object' || body === null || Array.isArray(body)) {
       return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
     }
-    const { id, archived, archiveAll, resendPhoto, sendPhotoLink, deleteArchivedPhotos } = body as {
-      id?: unknown; archived?: unknown; archiveAll?: unknown; resendPhoto?: unknown; sendPhotoLink?: unknown; deleteArchivedPhotos?: unknown;
+    const { id, archived, archiveAll, resendPhoto, sendPhotoLink, deleteArchivedPhotos, year } = body as {
+      id?: unknown; archived?: unknown; archiveAll?: unknown; resendPhoto?: unknown; sendPhotoLink?: unknown; deleteArchivedPhotos?: unknown; year?: unknown;
     };
 
     if (archiveAll === true) {
@@ -77,7 +90,12 @@ export async function PATCH(request: NextRequest) {
     }
 
     if (deleteArchivedPhotos === true) {
-      return NextResponse.json({ success: true, ...removeArchivedPhotos(db) });
+      // All years only when the field is left out; an explicit null, "" or odd value is refused, not read as "all"
+      const onlyYear = parseYear(year);
+      if (onlyYear === null) {
+        return NextResponse.json({ error: 'Invalid year' }, { status: 400 });
+      }
+      return NextResponse.json({ success: true, ...removeArchivedPhotos(db, undefined, onlyYear) });
     }
 
     // resendPhoto: always a new link (the old one stops working). sendPhotoLink: only if the sign-up has no link
@@ -126,5 +144,24 @@ export async function PATCH(request: NextRequest) {
   } catch (error) {
     console.error('Error updating Pictures with Santa sign-up:', error);
     return NextResponse.json({ error: 'Failed to update the sign-up' }, { status: 500 });
+  }
+}
+
+export async function DELETE(request: NextRequest) {
+  const denied = await checkAdmin(request);
+  if (denied) return denied;
+
+  try {
+    // Always one named year, never "all": erasing sign-ups for good must be a deliberate, narrow step
+    // Exactly one year: with ?year=2025&year=2026 it would be unclear which one is meant
+    const years = new URL(request.url).searchParams.getAll('year');
+    const year = years.length === 1 ? parseYear(years[0]) : undefined;
+    if (year === undefined || year === null) {
+      return NextResponse.json({ error: 'A year is required' }, { status: 400 });
+    }
+    return NextResponse.json({ success: true, ...deleteArchivedYear(db, year) });
+  } catch (error) {
+    console.error('Error erasing a year of Pictures with Santa sign-ups:', error);
+    return NextResponse.json({ error: 'Failed to erase the sign-ups' }, { status: 500 });
   }
 }

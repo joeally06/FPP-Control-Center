@@ -7,7 +7,7 @@ import AdminLayout from '@/components/AdminLayout';
 import { useConfirm, useNotify } from '@/components/admin/AdminFeedback';
 import { formatDateTime, parseDbTimestamp } from '@/lib/time-utils';
 import { AdminH1, AdminText } from '@/components/admin/Typography';
-import { badge, button, card, dangerButton, eyebrow, insetBox, smallButton, tabClass } from '@/components/admin/ui-classes';
+import { badge, button, card, dangerButton, eyebrow, insetBox, sizedField, smallButton, tabClass } from '@/components/admin/ui-classes';
 
 interface Signup {
   id: number;
@@ -77,14 +77,50 @@ export default function SantaPhotoSignupsPage() {
   const viewRef = useRef<View>('active');
   // The newest list request: an older one that finishes later must not replace its rows or end the loading state
   const latestRequest = useRef(0);
+  // The Archived tab can show one year (null = all years); like the tab, an answer for a year that was left is thrown away
+  const [year, setYear] = useState<number | null>(null);
+  const [years, setYears] = useState<number[]>([]);
+  const yearRef = useRef<number | null>(null);
+  // Which "erase a year" attempt is current. Leaving the page, the tab or the year ends it: the question is asked in a
+  // dialog that lives outside this page, so a late answer must not open it, or send the erase, for something no longer on screen.
+  const eraseRun = useRef(0);
+  useEffect(() => {
+    const run = eraseRun;
+    return () => { run.current += 1; };
+  }, []);
+
+  // The years that have archived sign-ups, for the year picker; a picked year with nobody left in it goes back to all years
+  const yearsRequest = useRef(0);
+  const loadYears = useCallback(async () => {
+    const mine = ++yearsRequest.current;
+    try {
+      const response = await fetch('/api/admin/santa-photos?years=1');
+      if (!response.ok) return;
+      const data: { years: number[] } = await response.json();
+      // A newer look is on its way, or the Archived tab was left: this answer is out of date
+      if (mine !== yearsRequest.current || viewRef.current !== 'archived') return;
+      setYears(data.years);
+      if (yearRef.current !== null && !data.years.includes(yearRef.current)) {
+        yearRef.current = null;
+        eraseRun.current += 1;
+        // Not the old year's rows under "All years" while the full list loads
+        setSignups([]);
+        setLoading(true);
+        setYear(null);
+      }
+    } catch {
+      /* the picker keeps the years it had */
+    }
+  }, []);
 
   const load = useCallback(async (which: View, quiet = false) => {
     // A reload for a tab that has since been left must not cancel the request of the tab on screen
     if (which !== viewRef.current) return;
     const mine = ++latestRequest.current;
-    const current = () => mine === latestRequest.current && which === viewRef.current;
+    const askedYear = which === 'archived' ? yearRef.current : null;
+    const current = () => mine === latestRequest.current && which === viewRef.current && (which !== 'archived' || askedYear === yearRef.current);
     try {
-      const response = await fetch(`/api/admin/santa-photos?view=${which}`);
+      const response = await fetch(`/api/admin/santa-photos?view=${which}${askedYear !== null ? `&year=${askedYear}` : ''}`);
       if (response.ok) {
         const rows: Signup[] = await response.json();
         if (!current()) return;
@@ -111,7 +147,8 @@ export default function SantaPhotoSignupsPage() {
     } finally {
       if (current()) setLoading(false);
     }
-  }, [notify]);
+    if (which === 'archived' && !quiet) void loadYears();
+  }, [notify, loadYears]);
 
   useEffect(() => {
     if (status === 'unauthenticated') {
@@ -123,7 +160,7 @@ export default function SantaPhotoSignupsPage() {
       const id = setTimeout(() => load(view), 0);
       return () => clearTimeout(id);
     }
-  }, [status, session, router, load, view]);
+  }, [status, session, router, load, view, year]);
 
   // While a link is being emailed, look again every few seconds so "sending" turns into the result.
   // An interval, so one failed request does not end the polling.
@@ -268,14 +305,25 @@ export default function SantaPhotoSignupsPage() {
     }
   };
 
+  const changeYear = (value: string) => {
+    const next = value === '' ? null : Number(value);
+    if (next === yearRef.current) return;
+    yearRef.current = next;
+    eraseRun.current += 1;
+    setSignups([]);
+    setLoading(true);
+    setYear(next);
+  };
+
   const deleteArchivedPhotos = async () => {
+    const scope = year === null ? 'archived sign-ups' : `${year} sign-ups`;
     const ok = await confirmAction({
-      title: 'Delete the photos of archived sign-ups?',
+      title: `Delete the photos of the ${scope}?`,
       text: 'The photo files are deleted from the disk and their download links stop working. The sign-ups stay in the archive. This cannot be undone.',
       confirmLabel: 'Delete photos',
     });
     if (!ok) return;
-    const done = await patch({ deleteArchivedPhotos: true }, 'Could not delete the photos');
+    const done = await patch({ deleteArchivedPhotos: true, ...(year === null ? {} : { year }) }, 'Could not delete the photos');
     if (done) {
       if (done.failed) {
         notify('error', `Deleted ${done.deleted ?? 0} photos, but ${done.failed} could not be deleted. Check that the photo disk is mounted and writable, then try again.`);
@@ -283,6 +331,70 @@ export default function SantaPhotoSignupsPage() {
         notify('success', `Deleted ${done.deleted ?? 0} photos.`);
       }
       await load(viewRef.current);
+    }
+  };
+
+  // Erase one archived year for good: names, emails, phone numbers and photos. Only offered with a single year picked.
+  const eraseYear = async () => {
+    if (year === null || working) return;
+    const chosen = year;
+    const mine = ++eraseRun.current;
+    const stale = () => mine !== eraseRun.current || viewRef.current !== 'archived' || yearRef.current !== chosen;
+    // Locked from the first look until the end, so no Restore or upload can change the year while it is asked about
+    setWorking(true);
+    let reload = false;
+    try {
+      // The counts in the question come from the server right now, not from the list on screen, which may be a moment old
+      let rows: Signup[];
+      try {
+        const response = await fetch(`/api/admin/santa-photos?view=archived&year=${chosen}`);
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        rows = await response.json();
+      } catch (error) {
+        console.error('Error checking a year before erasing it:', error);
+        notify('error', 'Could not check the sign-ups, so nothing was erased. Please try again.');
+        return;
+      }
+      // The page, tab or year changed while the preview was loading: do not ask about something no longer on screen
+      if (stale()) return;
+      if (rows.length === 0) {
+        notify('success', `There are no archived ${chosen} sign-ups left to erase.`);
+        reload = true;
+        return;
+      }
+      const photoTotal = rows.reduce((total, s) => total + s.photo_count, 0);
+      const ok = await confirmAction({
+        title: `Erase all ${chosen} sign-ups?`,
+        text: `This permanently deletes the ${rows.length} archived sign-up${rows.length === 1 ? '' : 's'} from ${chosen} (names, emails and phone numbers) and ${photoTotal} photo${photoTotal === 1 ? '' : 's'} from the disk. Their download links stop working. This cannot be undone.`,
+        confirmLabel: `Erase ${chosen} sign-ups`,
+        danger: true,
+      });
+      if (!ok) return;
+      // The page, tab or year was changed while the question was open (the dialog is shared and can outlive this page):
+      // what was asked about is no longer on screen, so erase nothing, and say so instead of ending without a word
+      if (stale()) {
+        notify('error', 'The page changed while the question was open, so nothing was erased. Open the year again and try again.');
+        return;
+      }
+      reload = true;
+      try {
+        const response = await fetch(`/api/admin/santa-photos?year=${chosen}`, { method: 'DELETE' });
+        const data = await response.json().catch(() => ({}));
+        if (!response.ok) {
+          notify('error', data.error || 'Could not erase the sign-ups');
+        } else if (data.failed) {
+          notify('error', `Erased ${data.deleted ?? 0} sign-ups, but ${data.failed} could not be erased because their photo files could not be deleted. Check that the photo disk is mounted and writable, then try again.`);
+        } else {
+          notify('success', `Erased ${data.deleted ?? 0} sign-ups from ${chosen}.`);
+        }
+      } catch (error) {
+        console.error('Error erasing a year of sign-ups:', error);
+        notify('error', 'Could not erase the sign-ups');
+      }
+    } finally {
+      // After an erase, look again; if the year is now empty the picker goes back to all years
+      if (reload) await load(viewRef.current);
+      setWorking(false);
     }
   };
 
@@ -337,7 +449,16 @@ export default function SantaPhotoSignupsPage() {
               key={key}
               role="tab"
               aria-selected={view === key}
-              onClick={() => { if (key !== view) { viewRef.current = key; setSignups([]); setLoading(true); setView(key); } }}
+              onClick={() => {
+                if (key !== view) {
+                  viewRef.current = key;
+                  yearsRequest.current += 1; // a year list asked for during an earlier visit must not land in this one
+                  eraseRun.current += 1;
+                  setSignups([]);
+                  setLoading(true);
+                  setView(key);
+                }
+              }}
               className={`${tabClass(view === key)} capitalize`}
             >
               {key}
@@ -354,8 +475,17 @@ export default function SantaPhotoSignupsPage() {
             <button onClick={() => load(view)} className={button}>
               Refresh
             </button>
-            {/* A plain link: the browser sends the sign-in cookie and downloads the file for the tab on screen */}
-            <a href={`/api/admin/santa-photos?view=${view}&format=csv`} download className={button}>
+            {view === 'archived' && years.length > 0 && (
+              <label className="flex items-center gap-2 text-sm font-semibold text-adm-soft">
+                Year
+                <select value={year ?? ''} onChange={(e) => changeYear(e.target.value)} className={`${sizedField} w-auto`}>
+                  <option value="">All years</option>
+                  {years.map((y) => <option key={y} value={y}>{y}</option>)}
+                </select>
+              </label>
+            )}
+            {/* A plain link: the browser sends the sign-in cookie and downloads the file for the tab (and year) on screen */}
+            <a href={`/api/admin/santa-photos?view=${view}${view === 'archived' && year !== null ? `&year=${year}` : ''}&format=csv`} download className={button}>
               Export CSV
             </a>
             {view === 'active' && signups.length > 0 && (
@@ -365,7 +495,12 @@ export default function SantaPhotoSignupsPage() {
             )}
             {view === 'archived' && signups.some((s) => s.photo_count > 0) && (
               <button onClick={deleteArchivedPhotos} disabled={working || uploadingId !== null} className={dangerButton}>
-                Delete archived photos
+                {year === null ? 'Delete archived photos' : `Delete ${year} photos`}
+              </button>
+            )}
+            {view === 'archived' && year !== null && signups.length > 0 && (
+              <button onClick={eraseYear} disabled={working || uploadingId !== null} className={dangerButton}>
+                {`Erase ${year} sign-ups`}
               </button>
             )}
           </div>
