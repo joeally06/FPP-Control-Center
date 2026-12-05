@@ -79,6 +79,8 @@ export default function SantaPhotoSignupsPage() {
   const latestRequest = useRef(0);
   // The Archived tab can show one year (null = all years); like the tab, an answer for a year that was left is thrown away
   const [year, setYear] = useState<number | null>(null);
+  // The sign-up being corrected, with the fields as typed
+  const [editing, setEditing] = useState<{ id: number; firstName: string; lastName: string; email: string; phone: string; pictureNumber: string; hadPhotos: boolean; oldEmail: string } | null>(null);
   const [years, setYears] = useState<number[]>([]);
   const yearRef = useRef<number | null>(null);
   // Which "erase a year" attempt is current. Leaving the page, the tab or the year ends it: the question is asked in a
@@ -203,6 +205,33 @@ export default function SantaPhotoSignupsPage() {
   const archiveOne = async (signup: Signup, archived: boolean) => {
     const done = await patch({ id: signup.id, archived }, archived ? 'Could not archive the sign-up' : 'Could not restore the sign-up');
     if (done) await load(view);
+  };
+
+  const startEdit = (signup: Signup) => {
+    setEditing({
+      id: signup.id,
+      firstName: signup.first_name,
+      lastName: signup.last_name,
+      email: signup.email,
+      phone: signup.phone,
+      pictureNumber: signup.picture_number,
+      hadPhotos: signup.photo_count > 0,
+      oldEmail: signup.email,
+    });
+    window.scrollTo({ top: 0, behavior: 'smooth' });
+  };
+
+  const saveEdit = async () => {
+    if (!editing || working) return;
+    const { id, hadPhotos, oldEmail, ...fields } = editing;
+    const done = await patch({ id, edit: fields }, 'Could not save the changes');
+    if (!done) return; // the reason is already shown, and what was typed stays
+    setEditing(null);
+    const emailChanged = fields.email.trim().toLowerCase() !== oldEmail.toLowerCase();
+    notify('success', hadPhotos && emailChanged
+      ? 'Saved. The photo link already went to the old address, so use Resend link to send it to the new one.'
+      : 'Saved.');
+    await load(viewRef.current);
   };
 
   const archiveAll = async () => {
@@ -415,6 +444,9 @@ export default function SantaPhotoSignupsPage() {
             </button>
           </>
         )}
+        <button onClick={() => startEdit(signup)} disabled={busy} className={smallButton}>
+          Edit
+        </button>
         <button onClick={() => archiveOne(signup, view === 'active')} disabled={busy} className={smallButton}>
           {view === 'active' ? 'Archive' : 'Restore'}
         </button>
@@ -505,6 +537,37 @@ export default function SantaPhotoSignupsPage() {
             )}
           </div>
         </div>
+
+        {editing && signups.some((s) => s.id === editing.id) && (
+          <form
+            onSubmit={(e) => { e.preventDefault(); saveEdit(); }}
+            className={`${card} mb-4 grid gap-3 sm:grid-cols-2`}
+          >
+            <p className="text-sm font-semibold text-adm-text sm:col-span-2">Edit sign-up</p>
+            {([
+              ['firstName', 'First name', 'text', 50],
+              ['lastName', 'Last name', 'text', 50],
+              ['email', 'Email', 'email', 254],
+              ['phone', 'Phone', 'tel', 25],
+              ['pictureNumber', 'Picture number', 'text', 20],
+            ] as const).map(([key, label, type, max]) => (
+              <label key={key} className="flex flex-col gap-1 text-xs text-adm-muted">
+                {label}
+                <input
+                  type={type}
+                  value={editing[key]}
+                  maxLength={max}
+                  onChange={(e) => setEditing({ ...editing, [key]: e.target.value })}
+                  className={`${sizedField} w-full`}
+                />
+              </label>
+            ))}
+            <div className="flex items-end gap-2">
+              <button type="submit" disabled={working} className={button}>Save</button>
+              <button type="button" onClick={() => setEditing(null)} disabled={working} className={smallButton}>Cancel</button>
+            </div>
+          </form>
+        )}
 
         {/* One file chooser for every row's Upload button */}
         <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={uploadPhotos} className="hidden" />

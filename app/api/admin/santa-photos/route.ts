@@ -2,6 +2,7 @@
 //   GET   list (?view=archived for the archive, ?year=2026 for one year, ?format=csv to download);
 //         ?years=1 lists the years that have archived sign-ups
 //   PATCH archive or restore one sign-up ({ id, archived }), or archive all active ones ({ archiveAll: true });
+//         correct a sign-up's details ({ id, edit: { firstName, lastName, email, phone, pictureNumber } });
 //         email a new photo link ({ id, resendPhoto: true }), or only a first one ({ id, sendPhotoLink: true });
 //         delete the photos of archived sign-ups, all or one year's ({ deleteArchivedPhotos: true, year? })
 //   DELETE ?year=2026 erase that year's ARCHIVED sign-ups for good, photos included
@@ -25,6 +26,8 @@ import {
   setArchived,
   setPhotoEmailStatus,
   signupsToCsv,
+  updateSignup,
+  validateSignup,
 } from '@/lib/santa-photos';
 import { getSetting } from '@/lib/settings';
 
@@ -81,8 +84,8 @@ export async function PATCH(request: NextRequest) {
     if (typeof body !== 'object' || body === null || Array.isArray(body)) {
       return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
     }
-    const { id, archived, archiveAll, resendPhoto, sendPhotoLink, deleteArchivedPhotos, year } = body as {
-      id?: unknown; archived?: unknown; archiveAll?: unknown; resendPhoto?: unknown; sendPhotoLink?: unknown; deleteArchivedPhotos?: unknown; year?: unknown;
+    const { id, archived, archiveAll, resendPhoto, sendPhotoLink, deleteArchivedPhotos, year, edit } = body as {
+      id?: unknown; archived?: unknown; archiveAll?: unknown; resendPhoto?: unknown; sendPhotoLink?: unknown; deleteArchivedPhotos?: unknown; year?: unknown; edit?: unknown;
     };
 
     if (archiveAll === true) {
@@ -96,6 +99,21 @@ export async function PATCH(request: NextRequest) {
         return NextResponse.json({ error: 'Invalid year' }, { status: 400 });
       }
       return NextResponse.json({ success: true, ...removeArchivedPhotos(db, undefined, onlyYear) });
+    }
+
+    if (edit !== undefined) {
+      if (typeof id !== 'number' || !Number.isInteger(id) || id < 1 || typeof edit !== 'object' || edit === null || Array.isArray(edit)) {
+        return NextResponse.json({ error: 'Invalid request' }, { status: 400 });
+      }
+      // The same checks as the public form, so an edit cannot store what a sign-up could not
+      const result = validateSignup(edit);
+      if (!result.ok) {
+        return NextResponse.json({ error: result.errors.join('. ') + '.', details: result.errors }, { status: 400 });
+      }
+      if (!updateSignup(db, id, result.value)) {
+        return NextResponse.json({ error: 'Sign-up not found' }, { status: 404 });
+      }
+      return NextResponse.json({ success: true });
     }
 
     // resendPhoto: always a new link (the old one stops working). sendPhotoLink: only if the sign-up has no link

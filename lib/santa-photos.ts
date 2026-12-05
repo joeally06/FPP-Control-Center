@@ -195,6 +195,15 @@ export function listArchiveYears(db: Db): number[] {
   return [...years].sort((a, b) => b - a);
 }
 
+/** Corrects a sign-up's details (the admin fixing a typo). Returns false when the sign-up does not exist. */
+export function updateSignup(db: Db, id: number, value: SignupValue): boolean {
+  return db.prepare(`
+    UPDATE santa_photo_signups
+    SET first_name = ?, last_name = ?, email = ?, phone = ?, picture_number = ?
+    WHERE id = ?
+  `).run(value.firstName, value.lastName, value.email, value.phone, value.pictureNumber, id).changes > 0;
+}
+
 /** Archive or restore one sign-up; false if there is no such row */
 export function setArchived(db: Db, id: number, archived: boolean): boolean {
   const result = db.prepare(

@@ -14,6 +14,7 @@ import {
   listSignups,
   SIGNUPS_PER_IP_PER_HOUR,
   signupsToCsv,
+  updateSignup,
   validateSignup,
 } from '../lib/santa-photos';
 
@@ -172,6 +173,16 @@ try {
     'numbers by value, then other labels A-Z'
   );
   for (const id of extra) db.prepare('DELETE FROM santa_photo_signups WHERE id = ?').run(id);
+  // Correcting a sign-up changes its details and nothing else
+  const fixed = validateSignup({ ...good, firstName: 'Fixed', pictureNumber: '77' });
+  assert.ok(fixed.ok);
+  if (fixed.ok) {
+    assert.strictEqual(updateSignup(db, a, fixed.value), true);
+    assert.strictEqual(updateSignup(db, 999999, fixed.value), false, 'unknown id');
+  }
+  const edited = listSignups(db).find((r) => r.id === a);
+  assert.ok(edited && edited.first_name === 'Fixed' && edited.picture_number === '77', 'details changed');
+  assert.ok(listSignups(db).some((r) => r.id === c && r.first_name === 'Cee'), 'other sign-ups untouched');
   assert.strictEqual(archiveAllActive(db), 3, 'archive all counts what it moved');
   assert.deepStrictEqual(listSignups(db), [], 'nothing active');
   assert.strictEqual(listSignups(db, { archived: true }).length, 3);
