@@ -171,7 +171,7 @@ export function signupYear(createdAt: string, zone: string = APP_TIMEZONE): numb
   return parseDbTimestamp(createdAt)?.setZone(zone).year ?? null;
 }
 
-/** Newest first; the active list by default, or the archived one; optionally only one year (see yearBounds) */
+/** In picture-number order (plain numbers by value, then other labels A-Z; the same number oldest first); the active list by default, or the archived one; optionally only one year (see yearBounds) */
 export function listSignups(db: Db, opts: { archived?: boolean; year?: number } = {}): SignupRow[] {
   const bounds = opts.year === undefined ? null : yearBounds(opts.year);
   return db.prepare(`
@@ -180,7 +180,7 @@ export function listSignups(db: Db, opts: { archived?: boolean; year?: number } 
            photo_expires_at, photo_email_status
     FROM santa_photo_signups
     WHERE archived_at IS ${opts.archived ? 'NOT NULL' : 'NULL'}${bounds ? ' AND created_at >= ? AND created_at < ?' : ''}
-    ORDER BY created_at DESC, id DESC
+    ORDER BY (picture_number GLOB '*[^0-9]*'), CAST(picture_number AS INTEGER), picture_number COLLATE NOCASE, created_at, id
   `).all(...(bounds ? [bounds.start, bounds.end] : [])) as SignupRow[];
 }
 

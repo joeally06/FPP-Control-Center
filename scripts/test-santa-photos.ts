@@ -113,7 +113,7 @@ try {
   assert.ok(stripped.ok && stripped.value.firstName === 'Ann', 'script tag removed');
   print('Test 4 OK');
 
-  // Test 5: insert, list newest first, per-IP hourly count
+  // Test 5: insert, list in picture-number order, per-IP hourly count
   print('Test 5: storage and rate count');
   const v = validateSignup(good);
   assert.ok(v.ok);
@@ -122,7 +122,7 @@ try {
   const second = addSignup(db, { ...v.value, firstName: 'Second' }, '10.0.0.1').id;
   const third = addSignup(db, v.value, '10.0.0.2').id;
   assert.ok(second > first);
-  assert.deepStrictEqual(listSignups(db).map((r) => r.id), [third, second, first], 'newest first');
+  assert.deepStrictEqual(listSignups(db).map((r) => r.id), [first, second, third], 'same picture number: oldest first');
   assert.strictEqual(countRecentSignups(db, '10.0.0.1'), 2);
   assert.strictEqual(countRecentSignups(db, '10.0.0.3'), 0);
   db.prepare(`UPDATE santa_photo_signups SET created_at = datetime('now', '-2 hours') WHERE id = ?`).run(first);
@@ -157,14 +157,21 @@ try {
   const b = addSignup(db, { ...v.value, firstName: 'Bee' }, '10.0.0.1').id;
   const c = addSignup(db, { ...v.value, firstName: 'Cee' }, '10.0.0.1').id;
   assert.strictEqual(setArchived(db, b, true), true);
-  assert.deepStrictEqual(listSignups(db).map((r) => r.id), [c, a], 'archived rows leave the active list');
+  assert.deepStrictEqual(listSignups(db).map((r) => r.id), [a, c], 'archived rows leave the active list');
   assert.deepStrictEqual(listSignups(db, { archived: true }).map((r) => r.id), [b], 'and show in the archive');
   assert.ok(listSignups(db, { archived: true })[0].archived_at, 'archived_at is set');
   assert.strictEqual(setArchived(db, b, true), true, 'archiving twice is harmless');
   assert.strictEqual(setArchived(db, 9999, true), false, 'unknown id');
   assert.strictEqual(setArchived(db, 9999, false), false, 'unknown id on restore');
   assert.strictEqual(setArchived(db, b, false), true);
-  assert.deepStrictEqual(listSignups(db).map((r) => r.id), [c, b, a], 'restored rows come back');
+  assert.deepStrictEqual(listSignups(db).map((r) => r.id), [a, b, c], 'restored rows come back');
+  const extra = ['10', '2', 'B7', '1', 'a3'].map((n) => addSignup(db, { ...v.value, pictureNumber: n }, '10.0.0.1').id);
+  assert.deepStrictEqual(
+    listSignups(db).filter((r) => extra.includes(r.id)).map((r) => r.picture_number),
+    ['1', '2', '10', 'a3', 'B7'],
+    'numbers by value, then other labels A-Z'
+  );
+  for (const id of extra) db.prepare('DELETE FROM santa_photo_signups WHERE id = ?').run(id);
   assert.strictEqual(archiveAllActive(db), 3, 'archive all counts what it moved');
   assert.deepStrictEqual(listSignups(db), [], 'nothing active');
   assert.strictEqual(listSignups(db, { archived: true }).length, 3);
