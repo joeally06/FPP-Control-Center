@@ -33,11 +33,17 @@ function text(value: unknown): string {
   return typeof value === 'string' ? value : '';
 }
 
-function bounceReason(bounce: { type?: unknown; subType?: unknown; message?: unknown } | undefined): string {
+function bounceReason(bounce: { type?: unknown; subType?: unknown; message?: unknown; diagnosticCode?: unknown } | undefined): string {
+  // The receiving server's own answer says what is wrong; Resend's message is often only general advice
+  const answer = Array.isArray(bounce?.diagnosticCode) ? bounce.diagnosticCode.map(text).join(' ') : '';
+  if (/\b5\.1\.[1236]\b/.test(answer)) return 'Bad email address: it does not exist';
+  if (/\b[45]\.2\.2\b/.test(answer)) return 'Mailbox full';
+  if (/\b5\.2\.1\b/.test(answer)) return 'Their mailbox is disabled';
   const subType = text(bounce?.subType);
   if (subType === 'MailboxFull') return 'Mailbox full';
   if (subType === 'Suppressed' || subType === 'OnAccountSuppressionList') return SUPPRESSED;
-  if (subType === 'NoEmail') return 'Address does not exist';
+  if (subType === 'NoEmail') return 'Bad email address: it does not exist';
+  if (text(bounce?.type) === 'Permanent' && subType === 'General') return 'Rejected for good: check the email address';
   const message = text(bounce?.message).replace(/\s+/g, ' ').trim();
   return message.slice(0, 200) || 'The mail server refused it';
 }

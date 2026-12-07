@@ -131,6 +131,15 @@ async function main() {
   event('email.bounced', 'link_2', { bounce: { message: 'x'.repeat(500) } });
   assert.strictEqual(row().photo_email_error?.length, 200);
 
+  const reason = (bounce: object) => {
+    event('email.bounced', 'link_2', { bounce });
+    return row().photo_email_error;
+  };
+  const generic = { type: 'Permanent', subType: 'General', message: "The recipient's email provider sent a hard bounce message" };
+  assert.strictEqual(reason({ ...generic, diagnosticCode: ['smtp; 550-5.1.1 The email account that you tried to reach does not exist.'] }), 'Bad email address: it does not exist');
+  assert.strictEqual(reason({ diagnosticCode: ['smtp; 552 5.2.2 user is over quota'] }), 'Mailbox full');
+  assert.strictEqual(reason({ ...generic, diagnosticCode: ['smtp; 550 5.7.1 blocked'] }), 'Rejected for good: check the email address');
+
   assert.strictEqual(event('email.opened', 'link_2'), 0);
   assert.strictEqual(event('email.bounced', 'unknown'), 0);
   assert.strictEqual(applyEmailEvent(db, null), 0);
