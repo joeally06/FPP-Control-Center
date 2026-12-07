@@ -66,8 +66,10 @@ try {
   (require(path.join(process.cwd(), 'migrations', '034_santa_photo_email_tracking.js')) as (database: Database.Database) => void)(db);
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   (require(path.join(process.cwd(), 'migrations', '035_santa_photo_downloads.js')) as (database: Database.Database) => void)(db);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  (require(path.join(process.cwd(), 'migrations', '036_santa_photo_second_email.js')) as (database: Database.Database) => void)(db);
   const columns = (db.prepare('PRAGMA table_info(santa_photo_signups)').all() as { name: string }[]).map((c) => c.name);
-  assert.deepStrictEqual(columns, ['id', 'first_name', 'last_name', 'email', 'phone', 'picture_number', 'ip_address', 'created_at', 'email_status', 'archived_at', 'photo_file', 'photo_uploaded_at', 'photo_token_hash', 'photo_expires_at', 'photo_email_status', 'email_message_id', 'email_error', 'photo_email_message_id', 'photo_email_error', 'photo_opened_at']);
+  assert.deepStrictEqual(columns, ['id', 'first_name', 'last_name', 'email', 'phone', 'picture_number', 'ip_address', 'created_at', 'email_status', 'archived_at', 'photo_file', 'photo_uploaded_at', 'photo_token_hash', 'photo_expires_at', 'photo_email_status', 'email_message_id', 'email_error', 'photo_email_message_id', 'photo_email_error', 'photo_opened_at', 'second_email']);
   const old = db.prepare('SELECT email_status, archived_at FROM santa_photo_signups WHERE first_name = ?').get('Old') as Record<string, unknown>;
   assert.deepStrictEqual({ ...old }, { email_status: null, archived_at: null }, 'old rows keep working');
   db.prepare('DELETE FROM santa_photo_signups').run();
@@ -227,10 +229,10 @@ try {
   const csv = signupsToCsv(rows);
   const lines = csv.replace(/^﻿/, '').trimEnd().split('\r\n');
   assert.ok(csv.startsWith('﻿'), 'BOM for Excel');
-  assert.strictEqual(lines[0], '"Picture number","First name","Last name","Email","Phone","Signed up"');
-  assert.ok(lines[1].startsWith('"12","Ann","Say ""hi"", ok","a@b.com","555 123 4567","'), lines[1]);
-  assert.ok(lines[2].startsWith(`"7","'=HYPERLINK(""x"")","'+1","'@x","'-5","`), lines[2]);
-  assert.strictEqual(signupsToCsv([]).replace(/^﻿/, ''), '"Picture number","First name","Last name","Email","Phone","Signed up"\r\n', 'header only when empty');
+  assert.strictEqual(lines[0], '"Picture number","First name","Last name","Email","Second email","Phone","Signed up"');
+  assert.ok(lines[1].startsWith('"12","Ann","Say ""hi"", ok","a@b.com","","555 123 4567","'), lines[1]);
+  assert.ok(lines[2].startsWith(`"7","'=HYPERLINK(""x"")","'+1","'@x","","'-5","`), lines[2]);
+  assert.strictEqual(signupsToCsv([]).replace(/^﻿/, ''), '"Picture number","First name","Last name","Email","Second email","Phone","Signed up"\r\n', 'header only when empty');
   print('Test 6 OK');
 
   print('All tests passed');

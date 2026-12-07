@@ -560,6 +560,8 @@ export function createPhotoReadyEmail(siteName: string, pictureNumber: string, d
     `Download your full-size pictures here (the link works for ${days} days):`,
     downloadUrl,
     '',
+    'Want family to have them too? Forward this email to them so they can download the pictures.',
+    '',
     "If this wasn't you, just ignore this email.",
   ].join('\n');
   const html = `
@@ -577,6 +579,7 @@ export function createPhotoReadyEmail(siteName: string, pictureNumber: string, d
     <p style="text-align:center;margin:24px 0;font-size:20px;">Your picture number<br><strong style="font-size:28px;color:#1a472a;">${safeNumber}</strong></p>
     <p style="text-align:center;margin:24px 0;"><a href="${safeUrl}" style="display:inline-block;background:#c41e3a;color:#ffffff;text-decoration:none;font-weight:bold;padding:14px 28px;border-radius:999px;">Get my pictures</a></p>
     <p style="font-size:13px;color:#666666;">They are the full-size pictures, good for printing. The link works for ${days} days.</p>
+    <p style="text-align:center;">Want family to have them too? Forward this email to them so they can download the pictures.</p>
     <p style="font-size:13px;color:#666666;">If this wasn't you, just ignore this email.</p>
   </div>
 </body>

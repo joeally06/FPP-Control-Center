@@ -9,16 +9,20 @@ interface FormValues {
   email: string;
   phone: string;
   pictureNumber: string;
+  secondEmail: string;
+  /** Hidden from people; only bots fill it */
+  leaveBlank: string;
 }
 
-const EMPTY: FormValues = { firstName: '', lastName: '', email: '', phone: '', pictureNumber: '' };
+const EMPTY: FormValues = { firstName: '', lastName: '', email: '', phone: '', pictureNumber: '', secondEmail: '', leaveBlank: '' };
 
-const FIELDS: { key: keyof FormValues; label: string; type: string; autoComplete: string; inputMode?: 'tel' | 'email'; maxLength: number; hint?: string }[] = [
+const FIELDS: { key: keyof FormValues; label: string; type: string; autoComplete: string; inputMode?: 'tel' | 'email'; maxLength: number; hint?: string; optional?: boolean }[] = [
   { key: 'firstName', label: 'First name', type: 'text', autoComplete: 'given-name', maxLength: 50 },
   { key: 'lastName', label: 'Last name', type: 'text', autoComplete: 'family-name', maxLength: 50 },
   { key: 'email', label: 'Email address', type: 'email', autoComplete: 'email', inputMode: 'email', maxLength: 254 },
   { key: 'phone', label: 'Phone number', type: 'tel', autoComplete: 'tel', inputMode: 'tel', maxLength: 25 },
   { key: 'pictureNumber', label: 'Picture number', type: 'text', autoComplete: 'off', maxLength: 20, hint: 'The number on your picture ticket' },
+  { key: 'secondEmail', label: 'Second email (optional)', type: 'email', autoComplete: 'off', inputMode: 'email', maxLength: 254, optional: true, hint: 'For another parent or grandparent. Only one sign-up is needed per picture number. Photos go to the first email.' },
 ];
 
 export default function SantaPhotoSignup() {
@@ -75,7 +79,7 @@ export default function SantaPhotoSignup() {
               inputMode={field.inputMode}
               autoComplete={field.autoComplete}
               maxLength={field.maxLength}
-              required
+              required={!field.optional}
               aria-describedby={field.hint ? `santa-photo-${field.key}-hint` : undefined}
               value={values[field.key]}
               onChange={(e) => {
@@ -87,6 +91,17 @@ export default function SantaPhotoSignup() {
             {field.hint && <p id={`santa-photo-${field.key}-hint`} className="sp-muted mt-1 text-xs">{field.hint}</p>}
           </div>
         ))}
+
+        <input
+          type="text"
+          name="leaveBlank"
+          value={values.leaveBlank}
+          onChange={(e) => setValues((current) => ({ ...current, leaveBlank: e.target.value }))}
+          tabIndex={-1}
+          autoComplete="off"
+          aria-hidden="true"
+          className="absolute -left-[9999px] h-px w-px opacity-0"
+        />
 
         <button
           type="submit"

@@ -11,6 +11,8 @@ import { badge, button, card, dangerButton, eyebrow, insetBox, sizedField, small
 
 interface Signup {
   id: number;
+  second_email?: string | null;
+  same_number_count?: number;
   first_name: string;
   last_name: string;
   email: string;
@@ -54,6 +56,11 @@ function EmailBadge({ status, error }: { status: Signup['email_status']; error?:
   if (status === 'failed') return <span className={badge.danger}>not sent</span>;
   if (status === 'skipped') return <span className={badge.warn}>daily limit</span>;
   return <span className="text-xs text-adm-faint">—</span>;
+}
+
+function SameNumber({ signup }: { signup: Signup }) {
+  if ((signup.same_number_count ?? 1) < 2) return null;
+  return <span className={badge.warn}>same number ×{signup.same_number_count}</span>;
 }
 
 /** Whether the visitor got them. Downloads are the sure sign: some mail services open links by themselves. */
@@ -110,7 +117,7 @@ export default function SantaPhotoSignupsPage() {
   // The Archived tab can show one year (null = all years); like the tab, an answer for a year that was left is thrown away
   const [year, setYear] = useState<number | null>(null);
   // The sign-up being corrected, with the fields as typed
-  const [editing, setEditing] = useState<{ id: number; firstName: string; lastName: string; email: string; phone: string; pictureNumber: string; hadPhotos: boolean; oldEmail: string } | null>(null);
+  const [editing, setEditing] = useState<{ id: number; firstName: string; lastName: string; email: string; phone: string; pictureNumber: string; secondEmail: string; hadPhotos: boolean; oldEmail: string } | null>(null);
   const [years, setYears] = useState<number[]>([]);
   const yearRef = useRef<number | null>(null);
   // Which "erase a year" attempt is current. Leaving the page, the tab or the year ends it: the question is asked in a
@@ -245,6 +252,7 @@ export default function SantaPhotoSignupsPage() {
       email: signup.email,
       phone: signup.phone,
       pictureNumber: signup.picture_number,
+      secondEmail: signup.second_email ?? '',
       hadPhotos: signup.photo_count > 0,
       oldEmail: signup.email,
     });
@@ -532,6 +540,9 @@ export default function SantaPhotoSignupsPage() {
           <div className={insetBox}>
             <p className={eyebrow}>{view === 'active' ? 'Active sign-ups' : 'Archived sign-ups'}</p>
             <p className="mt-1 font-mono text-2xl font-semibold text-adm-text">{signups.length}</p>
+            <p className="text-xs text-adm-faint">
+              {Math.round(signups.reduce((total, s) => total + 1 / (s.same_number_count ?? 1), 0))} picture numbers
+            </p>
           </div>
           <div className="flex flex-wrap gap-2">
             <button onClick={() => load(view)} className={button}>
@@ -580,6 +591,7 @@ export default function SantaPhotoSignupsPage() {
               ['email', 'Email', 'email', 254],
               ['phone', 'Phone', 'tel', 25],
               ['pictureNumber', 'Picture number', 'text', 20],
+              ['secondEmail', 'Second email (optional)', 'email', 254],
             ] as const).map(([key, label, type, max]) => (
               <label key={key} className="flex flex-col gap-1 text-xs text-adm-muted">
                 {label}
@@ -615,12 +627,14 @@ export default function SantaPhotoSignupsPage() {
                         {s.first_name} {s.last_name}
                       </p>
                       <p className="mt-0.5 break-all text-xs text-adm-muted">{s.email}</p>
+                      {s.second_email && <p className="break-all text-xs text-adm-faint">2nd: {s.second_email}</p>}
                       <p className="text-xs text-adm-muted">{s.phone}</p>
                       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
                         <EmailBadge status={s.email_status} error={s.email_error} />
                         <span className="text-xs text-adm-faint">
                           Picture {s.picture_number} · {formatDateTime(s.created_at, 'medium')}
                         </span>
+                        <SameNumber signup={s} />
                       </div>
                       <div className="mt-2"><PhotoBadge signup={s} /></div>
                       <div className="mt-3">{actionButtons(s)}</div>
@@ -644,10 +658,13 @@ export default function SantaPhotoSignupsPage() {
                   <tbody className="divide-y divide-adm-line">
                     {signups.map((s) => (
                       <tr key={s.id} className="transition-colors hover:bg-adm-hover">
-                        <td className="px-4 py-3 font-mono text-[13px] text-adm-text">{s.picture_number}</td>
+                        <td className="px-4 py-3 font-mono text-[13px] text-adm-text">{s.picture_number} <SameNumber signup={s} /></td>
                         <td className="px-4 py-3 text-sm font-semibold text-adm-text">{s.first_name}</td>
                         <td className="px-4 py-3 text-sm font-semibold text-adm-text">{s.last_name}</td>
-                        <td className="px-4 py-3 text-sm text-adm-soft">{s.email}</td>
+                        <td className="px-4 py-3 text-sm text-adm-soft">
+                          {s.email}
+                          {s.second_email && <span className="block text-xs text-adm-faint">2nd: {s.second_email}</span>}
+                        </td>
                         <td className="px-4 py-3 text-sm text-adm-soft">{s.phone}</td>
                         <td className="px-4 py-3"><EmailBadge status={s.email_status} error={s.email_error} /></td>
                         <td className="px-4 py-3 text-sm text-adm-soft">{formatDateTime(s.created_at, 'medium')}</td>

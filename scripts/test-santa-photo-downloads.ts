@@ -72,6 +72,8 @@ async function main() {
   migrate('034_santa_photo_email_tracking.js')(db);
   migrate('035_santa_photo_downloads.js')(db);
   migrate('035_santa_photo_downloads.js')(db);
+  migrate('036_santa_photo_second_email.js')(db);
+  migrate('036_santa_photo_second_email.js')(db);
   const ended033 = fs.readFileSync(path.join(process.cwd(), 'migrations', '033_santa_photo_ended_links.sql'), 'utf8');
   db.exec(ended033);
   db.exec(ended033); // safe to run twice
@@ -326,6 +328,7 @@ async function main() {
   assert.ok(!mail.html.includes('<b>Lights</b>'), 'site name escaped');
   assert.ok(mail.text.includes(String(PHOTO_LINK_DAYS)) && mail.text.includes('IMG_0423'));
   assert.ok(!/Smith|555/.test(mail.text), 'no name or phone goes into the message');
+  assert.ok(mail.text.includes('Forward this email') && mail.html.includes('Forward this email'), 'says how family can get them');
   assert.ok(!createPhotoReadyEmail('Lights\r\nBcc: x@y.com', '7', 'https://x.test', 30).subject.includes('\n'), 'no line break in the subject');
   print('Test 8 OK');
 

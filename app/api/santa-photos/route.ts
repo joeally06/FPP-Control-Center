@@ -3,6 +3,7 @@
 import { NextRequest, NextResponse, after } from 'next/server';
 import db from '@/lib/database';
 import { sendSantaPhotoReceipt } from '@/lib/email-service';
+import { DownloadTooLargeError, readBodyLimited } from '@/lib/limited-download';
 import { getClientIP } from '@/lib/rate-limit';
 import {
   addSignup,
@@ -13,18 +14,30 @@ import {
 } from '@/lib/santa-photos';
 import { getSetting } from '@/lib/settings';
 
+/** Far more than the six short fields need */
+const MAX_BODY_BYTES = 16 * 1024;
+
 export async function POST(request: NextRequest) {
   try {
     const ip = getClientIP(request);
 
     let body: unknown;
     try {
-      body = await request.json();
-    } catch {
+      const raw = await readBodyLimited(new Response(request.body, { headers: request.headers }), MAX_BODY_BYTES);
+      body = JSON.parse(raw.toString('utf8'));
+    } catch (error) {
+      if (error instanceof DownloadTooLargeError) {
+        return NextResponse.json({ error: 'That is too much to send.' }, { status: 413 });
+      }
       return NextResponse.json({ error: 'Invalid request.' }, { status: 400 });
     }
     if (typeof body !== 'object' || body === null || Array.isArray(body)) {
       return NextResponse.json({ error: 'Invalid request.' }, { status: 400 });
+    }
+
+    // A field people never see. A bot that fills everything gets the usual answer, and nothing is saved or sent.
+    if ((body as { leaveBlank?: unknown }).leaveBlank) {
+      return NextResponse.json({ success: true });
     }
 
     const result = validateSignup(body);

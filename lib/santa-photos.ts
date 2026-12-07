@@ -21,6 +21,7 @@ export interface SignupInput {
   email?: unknown;
   phone?: unknown;
   pictureNumber?: unknown;
+  secondEmail?: unknown;
 }
 
 export interface SignupValue {
@@ -29,6 +30,8 @@ export interface SignupValue {
   email: string;
   phone: string;
   pictureNumber: string;
+  /** '' when none was given */
+  secondEmail: string;
 }
 
 export interface SignupRow {
@@ -43,6 +46,9 @@ export interface SignupRow {
   archived_at: string | null;
   /** How many photos are stored for this sign-up. File names and the link token never leave the server. */
   photo_count: number;
+  second_email?: string | null;
+  /** Rows in this list with the same picture number in the same year, itself included */
+  same_number_count?: number;
   photo_expires_at: string | null;
   photo_email_status: PhotoEmailStatus | null;
   /** Why the receipt or the link did not arrive, in plain words */
@@ -67,6 +73,9 @@ export const SIGNUPS_PER_IP_PER_HOUR = 100;
 /** Receipt emails sent per day for all visitors together (UTC day). Past it, sign-ups are still saved but get no email. */
 export const RECEIPT_EMAILS_PER_DAY = 200;
 
+/** And to any one address, so the form cannot be used to fill someone's inbox */
+export const RECEIPT_EMAILS_PER_ADDRESS_PER_DAY = 3;
+
 const NAME_PATTERN = /^[\p{L}][\p{L}\p{M} '.-]*$/u;
 const PHONE_PATTERN = /^[0-9 ()+.-]+$/;
 const PICTURE_PATTERN = /^[A-Za-z0-9 _#-]+$/;
@@ -85,18 +94,17 @@ function validateName(raw: unknown, label: string, errors: string[]): string {
   return name;
 }
 
-export function validateSignup(input: SignupInput): { ok: true; value: SignupValue } | { ok: false; errors: string[] } {
-  const errors: string[] = [];
-
-  const firstName = validateName(input.firstName, 'First name', errors);
-  const lastName = validateName(input.lastName, 'Last name', errors);
-
+/**
+ * The address as it will be stored, or '' with the reason added to errors. % and anything over 200 characters are
+ * refused because the mailer strips them: mail would go to a different address than the one stored and counted.
+ */
+function validateEmail(input: unknown, label: string, errors: string[]): string {
   let email = '';
-  const rawEmail = typeof input.email === 'string' ? input.email.trim() : '';
+  const rawEmail = typeof input === 'string' ? input.trim() : '';
   if (!rawEmail) {
-    errors.push('Email address is required');
-  } else if (rawEmail.length > 254 || /[\r\n<>{}[\]\\]/.test(rawEmail) || !validator.isEmail(rawEmail)) {
-    errors.push('Please enter a valid email address');
+    if (typeof input === 'string') errors.push('Email address is required');
+  } else if (rawEmail.length > 200 || /[\r\n<>{}%[\]\\]/.test(rawEmail) || !validator.isEmail(rawEmail)) {
+    errors.push(`Please enter a valid ${label}`);
   } else {
     email = validator.normalizeEmail(rawEmail, {
       all_lowercase: true,
@@ -108,6 +116,26 @@ export function validateSignup(input: SignupInput): { ok: true; value: SignupVal
       icloud_remove_subaddress: false,
     }) || rawEmail.toLowerCase();
   }
+  // Lower-casing can lengthen some characters: the limit has to hold for the value that is stored and sent
+  if (email.length > 200) {
+    errors.push(`Please enter a valid ${label}`);
+    return '';
+  }
+  return email;
+}
+
+export function validateSignup(input: SignupInput): { ok: true; value: SignupValue } | { ok: false; errors: string[] } {
+  const errors: string[] = [];
+
+  const firstName = validateName(input.firstName, 'First name', errors);
+  const lastName = validateName(input.lastName, 'Last name', errors);
+
+  const email = validateEmail(input.email, 'email address', errors);
+  if (!email && typeof input.email !== 'string') errors.push('Email address is required');
+  // Optional: only checked when something was typed
+  const second = typeof input.secondEmail === 'string' ? input.secondEmail.trim() : input.secondEmail ?? '';
+  const secondEmail = second === '' ? '' : validateEmail(second, 'second email address', errors);
+  if (typeof second !== 'string') errors.push('Please enter a valid second email address');
 
   const phone = clean(input.phone);
   const phoneDigits = phone.replace(/\D/g, '').length;
@@ -123,7 +151,7 @@ export function validateSignup(input: SignupInput): { ok: true; value: SignupVal
   }
 
   if (errors.length > 0) return { ok: false, errors };
-  return { ok: true, value: { firstName, lastName, email, phone, pictureNumber } };
+  return { ok: true, value: { firstName, lastName, email, phone, pictureNumber, secondEmail } };
 }
 
 export function countRecentSignups(db: Db, ip: string): number {
@@ -140,12 +168,15 @@ export function addSignup(db: Db, value: SignupValue, ip: string, now: Date = ne
   const emailsToday = (db.prepare(
     `SELECT COUNT(*) AS c FROM santa_photo_signups WHERE email_status IN ('pending', 'sent', 'failed', 'delivered', 'bounced') AND created_at >= ?`
   ).get(now.toISOString().slice(0, 10)) as { c: number }).c;
-  const sendEmail = emailsToday < RECEIPT_EMAILS_PER_DAY;
+  const toThisAddress = (db.prepare(
+    `SELECT COUNT(*) AS c FROM santa_photo_signups WHERE email = ? AND email_status IN ('pending', 'sent', 'failed', 'delivered', 'bounced') AND created_at >= ?`
+  ).get(value.email, now.toISOString().slice(0, 10)) as { c: number }).c;
+  const sendEmail = emailsToday < RECEIPT_EMAILS_PER_DAY && toThisAddress < RECEIPT_EMAILS_PER_ADDRESS_PER_DAY;
 
   const result = db.prepare(`
-    INSERT INTO santa_photo_signups (first_name, last_name, email, phone, picture_number, ip_address, email_status)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-  `).run(value.firstName, value.lastName, value.email, value.phone, value.pictureNumber, ip, sendEmail ? 'pending' : 'skipped');
+    INSERT INTO santa_photo_signups (first_name, last_name, email, phone, picture_number, ip_address, email_status, second_email)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+  `).run(value.firstName, value.lastName, value.email, value.phone, value.pictureNumber, ip, sendEmail ? 'pending' : 'skipped', value.secondEmail || null);
   return { id: Number(result.lastInsertRowid), sendEmail };
 }
 
@@ -182,8 +213,8 @@ export function signupYear(createdAt: string, zone: string = APP_TIMEZONE): numb
 /** In picture-number order (plain numbers by value, then other labels A-Z; the same number oldest first); the active list by default, or the archived one; optionally only one year (see yearBounds) */
 export function listSignups(db: Db, opts: { archived?: boolean; year?: number } = {}): SignupRow[] {
   const bounds = opts.year === undefined ? null : yearBounds(opts.year);
-  return db.prepare(`
-    SELECT id, first_name, last_name, email, phone, picture_number, created_at, email_status, archived_at,
+  const rows = db.prepare(`
+    SELECT id, first_name, last_name, email, second_email, phone, picture_number, created_at, email_status, archived_at,
            (SELECT COUNT(*) FROM santa_photo_files f WHERE f.signup_id = santa_photo_signups.id) AS photo_count,
            photo_expires_at, photo_email_status, email_error, photo_email_error, photo_opened_at,
            (SELECT COUNT(f.downloaded_at) FROM santa_photo_files f WHERE f.signup_id = santa_photo_signups.id) AS downloaded_count,
@@ -192,6 +223,12 @@ export function listSignups(db: Db, opts: { archived?: boolean; year?: number } 
     WHERE archived_at IS ${opts.archived ? 'NOT NULL' : 'NULL'}${bounds ? ' AND created_at >= ? AND created_at < ?' : ''}
     ORDER BY (picture_number GLOB '*[^0-9]*'), CAST(picture_number AS INTEGER), picture_number COLLATE NOCASE, created_at, id
   `).all(...(bounds ? [bounds.start, bounds.end] : [])) as SignupRow[];
+
+  // Families often sign up twice for one picture: count rows sharing a number in the same year
+  const key = (row: SignupRow) => `${signupYear(row.created_at)}|${row.picture_number.trim().toLowerCase().replace(/^#\s*/, '')}`;
+  const shared = new Map<string, number>();
+  for (const row of rows) shared.set(key(row), (shared.get(key(row)) ?? 0) + 1);
+  return rows.map((row) => ({ ...row, same_number_count: shared.get(key(row)) }));
 }
 
 /** The years that have archived sign-ups, newest first */
@@ -209,9 +246,9 @@ export function listArchiveYears(db: Db): number[] {
 export function updateSignup(db: Db, id: number, value: SignupValue): boolean {
   return db.prepare(`
     UPDATE santa_photo_signups
-    SET first_name = ?, last_name = ?, email = ?, phone = ?, picture_number = ?
+    SET first_name = ?, last_name = ?, email = ?, phone = ?, picture_number = ?, second_email = ?
     WHERE id = ?
-  `).run(value.firstName, value.lastName, value.email, value.phone, value.pictureNumber, id).changes > 0;
+  `).run(value.firstName, value.lastName, value.email, value.phone, value.pictureNumber, value.secondEmail || null, id).changes > 0;
 }
 
 /** Archive or restore one sign-up; false if there is no such row */
@@ -581,9 +618,9 @@ function csvField(value: string): string {
 }
 
 export function signupsToCsv(rows: SignupRow[]): string {
-  const header = ['Picture number', 'First name', 'Last name', 'Email', 'Phone', 'Signed up'].map(csvField).join(',');
+  const header = ['Picture number', 'First name', 'Last name', 'Email', 'Second email', 'Phone', 'Signed up'].map(csvField).join(',');
   const lines = rows.map((row) =>
-    [row.picture_number, row.first_name, row.last_name, row.email, row.phone, utcSqlToLocal(row.created_at)]
+    [row.picture_number, row.first_name, row.last_name, row.email, row.second_email ?? '', row.phone, utcSqlToLocal(row.created_at)]
       .map(csvField)
       .join(',')
   );
