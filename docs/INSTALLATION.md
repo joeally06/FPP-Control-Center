@@ -936,6 +936,20 @@ npm run dev
 
 Email enables Santa letter delivery and device alerts.
 
+### Resend (optional): send from your own domain and see bounces
+
+With Resend set up, every email the app sends goes out from your domain, and the Pictures with Santa list shows whether each receipt and photo link was **delivered** or **bounced** (with the reason). Without these settings the app keeps using SMTP, which cannot report bounces.
+
+1. In [Resend](https://resend.com), verify your sending domain and create an API key.
+2. Add to `.env.local`:
+```bash
+RESEND_API_KEY=re_...
+RESEND_FROM_EMAIL=santa@yourdomain.com   # an address on the verified domain
+# EMAIL_REPLY_TO=you@gmail.com           # where replies go (default: SMTP_USER)
+```
+3. In Resend, add a webhook to `https://your-public-site/api/webhooks/resend` with the events `email.delivered`, `email.bounced`, `email.complained`, `email.failed` and `email.suppressed`, then put its signing secret in `.env.local` as `RESEND_WEBHOOK_SECRET=whsec_...`
+4. Restart the app. Keep `SMTP_USER` set: device alerts and reports are sent to it.
+
 ### **Gmail Setup (Recommended)**
 
 #### **Step 1: Enable 2-Factor Authentication**

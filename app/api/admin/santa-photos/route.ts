@@ -140,14 +140,14 @@ export async function PATCH(request: NextRequest) {
       const siteName = getSetting('site_name') ?? '';
       const downloadUrl = photoDownloadUrl(baseUrl, token);
       after(async () => {
-        const sent = await sendSantaPhotoReady({
+        const { sent, messageId } = await sendSantaPhotoReady({
           email: contact.email,
           pictureNumber: contact.pictureNumber,
           siteName,
           downloadUrl,
           days: PHOTO_LINK_DAYS,
-        }).catch(() => false);
-        setPhotoEmailStatus(db, id, token, sent ? 'sent' : 'failed');
+        }).catch(() => ({ sent: false, messageId: null }));
+        setPhotoEmailStatus(db, id, token, sent ? 'sent' : 'failed', messageId);
       });
       return NextResponse.json({ success: true, sent: true });
     }

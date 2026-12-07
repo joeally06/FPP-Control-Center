@@ -17,11 +17,13 @@ interface Signup {
   phone: string;
   picture_number: string;
   created_at: string;
-  email_status: 'pending' | 'sent' | 'failed' | 'skipped' | null;
+  email_status: 'pending' | 'sent' | 'failed' | 'skipped' | 'delivered' | 'bounced' | null;
+  email_error?: string | null;
+  photo_email_error?: string | null;
   archived_at: string | null;
   photo_count: number;
   photo_expires_at: string | null;
-  photo_email_status: 'pending' | 'sent' | 'failed' | null;
+  photo_email_status: 'pending' | 'sent' | 'failed' | 'delivered' | 'bounced' | null;
   /** Worked out when the list loads (the clock can't be read while rendering) */
   photo_expired?: boolean;
 }
@@ -34,7 +36,16 @@ const PHOTOS_PER_SIGNUP_MAX = 10;
 const PHOTO_LINK_DAYS = 30;
 
 /** The receipt email's state; sign-ups saved before receipts existed have none */
-function EmailBadge({ status }: { status: Signup['email_status'] }) {
+function EmailBadge({ status, error }: { status: Signup['email_status']; error?: string | null }) {
+  if (status === 'delivered') return <span className={badge.ok}>delivered</span>;
+  if (status === 'bounced') {
+    return (
+      <span className="inline-flex flex-col items-start gap-0.5">
+        <span className={badge.danger}>bounced</span>
+        {error && <span className="text-xs text-adm-faint">{error}</span>}
+      </span>
+    );
+  }
   if (status === 'sent') return <span className={badge.ok}>sent</span>;
   if (status === 'pending') return <span className={badge.info}>sending</span>;
   if (status === 'failed') return <span className={badge.danger}>not sent</span>;
@@ -48,10 +59,13 @@ function PhotoBadge({ signup }: { signup: Signup }) {
   const count = `${signup.photo_count} photo${signup.photo_count === 1 ? '' : 's'}`;
   return (
     <div className="flex flex-col items-start gap-0.5">
-      {signup.photo_email_status === 'failed' ? <span className={badge.danger}>link not sent</span>
+      {signup.photo_email_status === 'delivered' ? <span className={badge.ok}>link delivered</span>
+        : signup.photo_email_status === 'bounced' ? <span className={badge.danger}>link bounced</span>
+        : signup.photo_email_status === 'failed' ? <span className={badge.danger}>link not sent</span>
         : signup.photo_email_status === 'pending' ? <span className={badge.info}>sending</span>
         : signup.photo_email_status === 'sent' ? <span className={badge.ok}>link sent</span>
         : <span className={badge.warn}>link not sent yet</span>}
+      {signup.photo_email_error && <span className="text-xs text-adm-faint">{signup.photo_email_error}</span>}
       <span className="text-xs text-adm-faint">
         {count}
         {signup.photo_expires_at && (signup.photo_expired ? ' · link expired' : ` · link works until ${formatDateTime(signup.photo_expires_at, 'medium')}`)}
@@ -587,7 +601,7 @@ export default function SantaPhotoSignupsPage() {
                       <p className="mt-0.5 break-all text-xs text-adm-muted">{s.email}</p>
                       <p className="text-xs text-adm-muted">{s.phone}</p>
                       <div className="mt-1.5 flex flex-wrap items-center gap-1.5">
-                        <EmailBadge status={s.email_status} />
+                        <EmailBadge status={s.email_status} error={s.email_error} />
                         <span className="text-xs text-adm-faint">
                           Picture {s.picture_number} · {formatDateTime(s.created_at, 'medium')}
                         </span>
@@ -619,7 +633,7 @@ export default function SantaPhotoSignupsPage() {
                         <td className="px-4 py-3 text-sm font-semibold text-adm-text">{s.last_name}</td>
                         <td className="px-4 py-3 text-sm text-adm-soft">{s.email}</td>
                         <td className="px-4 py-3 text-sm text-adm-soft">{s.phone}</td>
-                        <td className="px-4 py-3"><EmailBadge status={s.email_status} /></td>
+                        <td className="px-4 py-3"><EmailBadge status={s.email_status} error={s.email_error} /></td>
                         <td className="px-4 py-3 text-sm text-adm-soft">{formatDateTime(s.created_at, 'medium')}</td>
                         <td className="px-4 py-3"><PhotoBadge signup={s} /></td>
                         <td className="px-4 py-3">{actionButtons(s)}</td>

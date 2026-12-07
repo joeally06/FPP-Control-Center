@@ -1,5 +1,5 @@
 import { getSetting, setSetting } from './settings';
-import { sendDependencyReportEmail } from './email-service';
+import { isEmailConfigured, sendDependencyReportEmail } from './email-service';
 import { singleFlight } from './single-flight';
 import {
   DEPS_LAST_REPORT_KEY,
@@ -33,7 +33,7 @@ export function getStoredReport(): DependencyReport | null {
 /**
  * Emails a dependency summary about once a month. Checked daily; "due" comes from the stored date of the
  * last email, so a restart does not reset the month. Production mode only (PM2 / npm start), so a dev machine
- * running `npm run dev` does not send mail. Without SMTP credentials it does nothing, rather than running npm daily for no result.
+ * running `npm run dev` does not send mail. Without a way to send email it does nothing, rather than running npm daily for no result.
  */
 export function startDependencyScheduler() {
   if (process.env.NODE_ENV !== 'production') return;
@@ -41,7 +41,7 @@ export function startDependencyScheduler() {
   started = true;
 
   const tick = () => {
-    if (!process.env.SMTP_USER || !process.env.SMTP_PASS) return;
+    if (!isEmailConfigured()) return;
     return runMonthlyEmail({
       get: getSetting,
       set: setSetting,

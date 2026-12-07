@@ -1233,6 +1233,15 @@ else
     TRUSTED_DOMAINS=""
 fi
 
+# Setup does not ask about Resend, so reused settings carry over from the backup made above
+for key in RESEND_API_KEY RESEND_FROM_EMAIL EMAIL_REPLY_TO RESEND_WEBHOOK_SECRET; do
+    value=""
+    if [ "$REUSE_CONFIG" = true ] && [ -n "${ENV_BACKUP:-}" ]; then
+        value=$(env_get "$key" "$ENV_BACKUP")
+    fi
+    printf -v "$key" '%s' "$value"
+done
+
 # scripts/env-local.js quotes values that need it ($ # & | \ and quotes) and creates the file private (600)
 NEXTAUTH_URL="$NEXTAUTH_URL" NEXTAUTH_SECRET="$NEXTAUTH_SECRET" TRUSTED_DOMAINS="$TRUSTED_DOMAINS" \
 GOOGLE_CLIENT_ID="$GOOGLE_CLIENT_ID" GOOGLE_CLIENT_SECRET="$GOOGLE_CLIENT_SECRET" \
@@ -1241,6 +1250,8 @@ SPOTIFY_CLIENT_ID="$SPOTIFY_CLIENT_ID" SPOTIFY_CLIENT_SECRET="$SPOTIFY_CLIENT_SE
 OLLAMA_URL="$OLLAMA_URL" NEXT_PUBLIC_OLLAMA_URL="$NEXT_PUBLIC_OLLAMA_URL" \
 SMTP_HOST="$SMTP_HOST" SMTP_PORT="$SMTP_PORT" SMTP_SECURE="$SMTP_SECURE" SMTP_USER="$SMTP_USER" SMTP_PASS="$SMTP_PASS" \
 NEXT_PUBLIC_TIMEZONE="$TIMEZONE" INTERNAL_API_KEY="$INTERNAL_API_KEY" \
+RESEND_API_KEY="$RESEND_API_KEY" RESEND_FROM_EMAIL="$RESEND_FROM_EMAIL" \
+EMAIL_REPLY_TO="$EMAIL_REPLY_TO" RESEND_WEBHOOK_SECRET="$RESEND_WEBHOOK_SECRET" \
     node scripts/env-local.js write .env.local
 
 print_success "Configuration file created"

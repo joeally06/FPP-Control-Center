@@ -12,7 +12,11 @@ function withBuildDatabase(run) {
   const databasePath = path.join(directory, 'build.db');
   try {
     const db = new Database(databasePath);
-    try { migrateDatabase(db); } finally { db.close(); }
+    try {
+      migrateDatabase(db);
+      // Next builds with several workers that each ask for WAL; switching needs the file to itself, so do it here once
+      db.pragma('journal_mode = WAL');
+    } finally { db.close(); }
     return run({ ...process.env, VOTES_DB_PATH: databasePath, FPP_BUILD: '1' });
   } finally {
     // Only remove the unique directory just created beneath the workspace tmp directory.

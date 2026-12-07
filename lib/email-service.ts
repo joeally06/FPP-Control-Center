@@ -1,5 +1,6 @@
-// Email Service for Santa Letter Replies
+// Email Service: everything the app sends goes through deliverMail (Resend when it is set up, else SMTP)
 
+import { randomUUID } from 'node:crypto';
 import validator from 'validator';
 import { escapeHtml } from './input-sanitization';
 import { debugLog } from './logging';
@@ -115,6 +116,103 @@ export async function sendMailWithRetries(config: SmtpConfig, mailOptions: MailM
     }
   }
   throw lastError;
+}
+
+const RESEND_URL = 'https://api.resend.com/emails';
+
+/** Resend is used only when both the key and a From address on the verified domain are set */
+function getResendConfig(): { key: string; from: string } | null {
+  const key = process.env.RESEND_API_KEY?.trim();
+  const from = process.env.RESEND_FROM_EMAIL?.trim();
+  if (key && !from) console.error('❌ RESEND_API_KEY is set but RESEND_FROM_EMAIL is not, so SMTP is used instead');
+  return key && from ? { key, from } : null;
+}
+
+/** Where the admin's own alerts go (and where replies go unless EMAIL_REPLY_TO says otherwise) */
+function adminAddress(): string {
+  return smtpAddress() || process.env.EMAIL_REPLY_TO || '';
+}
+
+/** SMTP_USER, unless it is still the placeholder setup.sh writes */
+function smtpAddress(): string {
+  const user = process.env.SMTP_USER ?? '';
+  return user === 'your-email@gmail.com' ? '' : user;
+}
+
+/** Whether there is a way to send email at all */
+export function isEmailConfigured(): boolean {
+  return getResendConfig() !== null || Boolean(process.env.SMTP_USER && process.env.SMTP_PASS);
+}
+
+interface OutgoingMail {
+  fromName: string;
+  to: string;
+  subject: string;
+  text: string;
+  html?: string;
+}
+
+/**
+ * Sends one email and returns Resend's id for it (null over SMTP, which reports no delivery). Throws when it
+ * could not be sent. Every retry of one message carries the same Idempotency-Key, so a retry after a lost
+ * answer cannot send it twice.
+ */
+export async function deliverMail(
+  mail: OutgoingMail,
+  opts: { fetchImpl?: typeof fetch; initialDelayMs?: number } = {}
+): Promise<{ id: string | null }> {
+  const attempts = parseInt(process.env.SMTP_RETRY_ATTEMPTS || '3', 10) || 3;
+  const initialDelayMs = opts.initialDelayMs ?? parseInt(process.env.SMTP_RETRY_INITIAL_MS || '1000', 10);
+  const resend = getResendConfig();
+
+  if (!resend) {
+    const config = getEmailConfig();
+    if (!config.auth.user || !config.auth.pass) {
+      throw new Error('Email configuration missing: set RESEND_API_KEY and RESEND_FROM_EMAIL, or SMTP_USER and SMTP_PASS');
+    }
+    await sendMailWithRetries(config, {
+      from: `"${mail.fromName}" <${config.auth.user}>`,
+      to: mail.to,
+      subject: mail.subject,
+      text: mail.text,
+      html: mail.html,
+    }, { attempts, initialDelayMs, factor: 2, verify: true });
+    return { id: null };
+  }
+
+  const replyTo = process.env.EMAIL_REPLY_TO || smtpAddress();
+  const body = JSON.stringify({
+    from: `"${mail.fromName}" <${resend.from}>`,
+    to: [mail.to],
+    subject: mail.subject,
+    text: mail.text,
+    html: mail.html,
+    reply_to: replyTo || undefined,
+  });
+  const idempotencyKey = randomUUID();
+  const send = opts.fetchImpl ?? fetch;
+
+  for (let attempt = 1; ; attempt += 1) {
+    let failure: Error;
+    let temporary = true;
+    try {
+      const response = await send(RESEND_URL, {
+        method: 'POST',
+        headers: { Authorization: `Bearer ${resend.key}`, 'Content-Type': 'application/json', 'Idempotency-Key': idempotencyKey },
+        body,
+        signal: AbortSignal.timeout(15000),
+      });
+      const data = (await response.json().catch(() => null)) as { id?: unknown; name?: unknown } | null;
+      if (response.ok) return { id: typeof data?.id === 'string' ? data.id : null };
+      // 409: an earlier try with this key is still being handled
+      temporary = response.status === 409 || response.status === 429 || response.status >= 500;
+      failure = new Error(`Resend answered ${response.status}${typeof data?.name === 'string' ? ` (${data.name})` : ''}`);
+    } catch (error) {
+      failure = error instanceof Error ? error : new Error(String(error));
+    }
+    if (!temporary || attempt >= attempts) throw failure;
+    await new Promise((done) => setTimeout(done, initialDelayMs * Math.pow(2, attempt - 1)));
+  }
 }
 
 /**
@@ -293,40 +391,15 @@ export async function sendSantaReply(params: SantaEmailParams): Promise<boolean>
       throw new Error('Email contains invalid characters');
     }
     
-    // Dynamic import of nodemailer to avoid bundling issues
-    const nodemailer = await import('nodemailer');
-
-    const config = getEmailConfig();
-    console.log('📧 SMTP Config:', { host: config.host, port: config.port, user: config.auth.user });
-    
-    // Validate configuration
-    if (!config.auth.user || !config.auth.pass) {
-      console.error('❌ Email configuration missing: SMTP_USER and SMTP_PASS required');
-      return false;
-    }
-
-    const mailOptions = {
-      from: `"Santa Claus 🎅" <${config.auth.user}>`,
+    await deliverMail({
+      fromName: 'Santa Claus 🎅',
       to: sanitizedEmail, // Use sanitized email
       subject: `🎄 A Special Letter from Santa for ${sanitizedChildName}! 🎅`, // Use sanitized name
       text: params.santaReply, // Plain text fallback
       html: createSantaEmailHTML(sanitizedChildName, params.santaReply), // Use sanitized name
-    };
-
-    try {
-      await sendMailWithRetries(config, mailOptions, {
-        attempts: parseInt(process.env.SMTP_RETRY_ATTEMPTS || '3', 10),
-        initialDelayMs: parseInt(process.env.SMTP_RETRY_INITIAL_MS || '1000', 10),
-        factor: 2,
-        verify: true,
-        createTransport: () => nodemailer.default.createTransport(config),
-      });
-      debugLog('✅ Santa email sent');
-      return true;
-    } catch (err) {
-      console.error('❌ Error sending Santa email after retries:', safeErrorSummary(err));
-      return false;
-    }
+    });
+    debugLog('✅ Santa email sent');
+    return true;
   } catch (error) {
     console.error('❌ Error sending Santa email:', safeErrorSummary(error));
     return false;
@@ -387,27 +460,8 @@ export async function sendSantaConfirmation(params: { parentEmail: string; confi
       throw new Error('Invalid email address');
     }
 
-    const nodemailer = await import('nodemailer');
-    const config = getEmailConfig();
-    if (!config.auth.user || !config.auth.pass) {
-      console.error('❌ Email configuration missing: SMTP_USER and SMTP_PASS required');
-      return false;
-    }
-
     const { subject, text, html } = createConfirmationEmail(params.siteName, params.confirmUrl);
-    await sendMailWithRetries(config, {
-      from: `"Santa Claus 🎅" <${config.auth.user}>`,
-      to: sanitizedEmail,
-      subject,
-      text,
-      html,
-    }, {
-      attempts: parseInt(process.env.SMTP_RETRY_ATTEMPTS || '3', 10),
-      initialDelayMs: parseInt(process.env.SMTP_RETRY_INITIAL_MS || '1000', 10),
-      factor: 2,
-      verify: true,
-      createTransport: () => nodemailer.default.createTransport(config),
-    });
+    await deliverMail({ fromName: 'Santa Claus 🎅', to: sanitizedEmail, subject, text, html });
     debugLog('✅ Santa confirmation email sent');
     return true;
   } catch (error) {
@@ -459,42 +513,29 @@ export function createPhotoReceiptEmail(siteName: string, pictureNumber: string)
   return { subject, text, html };
 }
 
+/** messageId is Resend's id, used to match its delivery reports; null over SMTP */
+export interface PhotoMailResult {
+  sent: boolean;
+  messageId: string | null;
+}
+
 /**
  * Send the receipt for a Pictures with Santa sign-up
  */
-export async function sendSantaPhotoReceipt(params: { email: string; pictureNumber: string; siteName: string }): Promise<boolean> {
+export async function sendSantaPhotoReceipt(params: { email: string; pictureNumber: string; siteName: string }): Promise<PhotoMailResult> {
   try {
     const sanitizedEmail = sanitizeEmailHeader(params.email);
     if (!validator.isEmail(sanitizedEmail)) {
       throw new Error('Invalid email address');
     }
 
-    const nodemailer = await import('nodemailer');
-    const config = getEmailConfig();
-    if (!config.auth.user || !config.auth.pass) {
-      console.error('❌ Email configuration missing: SMTP_USER and SMTP_PASS required');
-      return false;
-    }
-
     const { subject, text, html } = createPhotoReceiptEmail(params.siteName, params.pictureNumber);
-    await sendMailWithRetries(config, {
-      from: `"Santa Claus 🎅" <${config.auth.user}>`,
-      to: sanitizedEmail,
-      subject,
-      text,
-      html,
-    }, {
-      attempts: parseInt(process.env.SMTP_RETRY_ATTEMPTS || '3', 10),
-      initialDelayMs: parseInt(process.env.SMTP_RETRY_INITIAL_MS || '1000', 10),
-      factor: 2,
-      verify: true,
-      createTransport: () => nodemailer.default.createTransport(config),
-    });
+    const { id } = await deliverMail({ fromName: 'Santa Claus 🎅', to: sanitizedEmail, subject, text, html });
     debugLog('✅ Santa photo receipt email sent');
-    return true;
+    return { sent: true, messageId: id };
   } catch (error) {
     console.error('❌ Error sending Santa photo receipt email:', safeErrorSummary(error));
-    return false;
+    return { sent: false, messageId: null };
   }
 }
 
@@ -547,39 +588,20 @@ export function createPhotoReadyEmail(siteName: string, pictureNumber: string, d
 /**
  * Send the "your pictures are ready" email for a Pictures with Santa sign-up
  */
-export async function sendSantaPhotoReady(params: { email: string; pictureNumber: string; siteName: string; downloadUrl: string; days: number }): Promise<boolean> {
+export async function sendSantaPhotoReady(params: { email: string; pictureNumber: string; siteName: string; downloadUrl: string; days: number }): Promise<PhotoMailResult> {
   try {
     const sanitizedEmail = sanitizeEmailHeader(params.email);
     if (!validator.isEmail(sanitizedEmail)) {
       throw new Error('Invalid email address');
     }
 
-    const nodemailer = await import('nodemailer');
-    const config = getEmailConfig();
-    if (!config.auth.user || !config.auth.pass) {
-      console.error('❌ Email configuration missing: SMTP_USER and SMTP_PASS required');
-      return false;
-    }
-
     const { subject, text, html } = createPhotoReadyEmail(params.siteName, params.pictureNumber, params.downloadUrl, params.days);
-    await sendMailWithRetries(config, {
-      from: `"Santa Claus 🎅" <${config.auth.user}>`,
-      to: sanitizedEmail,
-      subject,
-      text,
-      html,
-    }, {
-      attempts: parseInt(process.env.SMTP_RETRY_ATTEMPTS || '3', 10),
-      initialDelayMs: parseInt(process.env.SMTP_RETRY_INITIAL_MS || '1000', 10),
-      factor: 2,
-      verify: true,
-      createTransport: () => nodemailer.default.createTransport(config),
-    });
+    const { id } = await deliverMail({ fromName: 'Santa Claus 🎅', to: sanitizedEmail, subject, text, html });
     debugLog('✅ Santa photo ready email sent');
-    return true;
+    return { sent: true, messageId: id };
   } catch (error) {
     console.error('❌ Error sending Santa photo ready email:', safeErrorSummary(error));
-    return false;
+    return { sent: false, messageId: null };
   }
 }
 
@@ -611,17 +633,11 @@ export async function sendAlertEmail(deviceName: string, deviceIp: string): Prom
   try {
     console.log(`📧 Sending device alert email for ${deviceName} (${deviceIp})`);
     
-    const nodemailer = await import('nodemailer');
-    const config = getEmailConfig();
-    
-    // Validate configuration
-    if (!config.auth.user || !config.auth.pass) {
-      console.error('❌ Email configuration missing: SMTP_USER and SMTP_PASS required');
+    if (!adminAddress()) {
+      console.error('❌ Email configuration missing: SMTP_USER (or EMAIL_REPLY_TO) is where alerts go');
       return false;
     }
 
-    // We will use the sendMailWithRetries helper which will create the transporter and handle verify/retries
-    
     // Escape HTML in device name and IP
     const safeName = escapeHtml(deviceName);
     const safeIp = escapeHtml(deviceIp);
@@ -742,23 +758,15 @@ export async function sendAlertEmail(deviceName: string, deviceIp: string): Prom
 </html>
     `;
 
-    const mailOptions = {
-      from: `"Device Monitor" <${config.auth.user}>`,
-      to: config.auth.user, // Send to admin (same as SMTP_USER)
+    await deliverMail({
+      fromName: 'Device Monitor',
+      to: adminAddress(),
       subject: `⚠️ Device Offline: ${deviceName} (${deviceIp})`,
       text: `DEVICE OFFLINE ALERT\n\nDevice Name: ${deviceName}\nIP Address: ${deviceIp}\nTime: ${new Date().toLocaleString()}\n\nThe device is not responding to ping requests. Please check the device and network connection.`,
       html: htmlContent,
-    };
-
-    const info = await sendMailWithRetries(config, mailOptions, {
-      attempts: parseInt(process.env.SMTP_RETRY_ATTEMPTS || '3', 10),
-      initialDelayMs: parseInt(process.env.SMTP_RETRY_INITIAL_MS || '1000', 10),
-      factor: 2,
-      verify: true,
-      createTransport: () => nodemailer.default.createTransport(config),
     });
 
-    debugLog('✅ Device alert email sent:', info.messageId);
+    debugLog('✅ Device alert email sent');
     return true;
   } catch (error) {
     console.error('❌ Error sending device alert email:', error);
@@ -767,31 +775,16 @@ export async function sendAlertEmail(deviceName: string, deviceIp: string): Prom
 }
 
 /**
- * Send the monthly dependency report (plain text) to the admin (same address as SMTP_USER)
+ * Send the monthly dependency report (plain text) to the admin (SMTP_USER, or EMAIL_REPLY_TO)
  */
-export async function sendDependencyReportEmail(subject: string, text: string): Promise<boolean> {
+export async function sendDependencyReportEmail(subject: string, text: string, opts: { fetchImpl?: typeof fetch } = {}): Promise<boolean> {
   try {
-    const nodemailer = await import('nodemailer');
-    const config = getEmailConfig();
-
-    if (!config.auth.user || !config.auth.pass) {
-      console.error('❌ Email configuration missing: SMTP_USER and SMTP_PASS required');
+    if (!adminAddress()) {
+      console.error('❌ Email configuration missing: SMTP_USER (or EMAIL_REPLY_TO) is where reports go');
       return false;
     }
-
-    const info = await sendMailWithRetries(
-      config,
-      { from: `"Control Center" <${config.auth.user}>`, to: config.auth.user, subject, text },
-      {
-        attempts: parseInt(process.env.SMTP_RETRY_ATTEMPTS || '3', 10),
-        initialDelayMs: parseInt(process.env.SMTP_RETRY_INITIAL_MS || '1000', 10),
-        factor: 2,
-        verify: true,
-        createTransport: () => nodemailer.default.createTransport(config),
-      }
-    );
-
-    debugLog('✅ Dependency report email sent:', info.messageId);
+    await deliverMail({ fromName: 'Control Center', to: adminAddress(), subject, text }, opts);
+    debugLog('✅ Dependency report email sent');
     return true;
   } catch (error) {
     console.error('❌ Error sending dependency report email:', error);

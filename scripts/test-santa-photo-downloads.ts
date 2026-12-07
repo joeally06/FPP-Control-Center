@@ -66,6 +66,8 @@ async function main() {
   db.prepare(`UPDATE santa_photo_signups SET photo_file = ?, photo_uploaded_at = '2026-12-01 10:00:00' WHERE picture_number = '2'`).run(legacyFile);
   migrate('032_santa_photo_gallery.js')(db);
   migrate('032_santa_photo_gallery.js')(db);
+  migrate('034_santa_photo_email_tracking.js')(db);
+  migrate('034_santa_photo_email_tracking.js')(db);
   const ended033 = fs.readFileSync(path.join(process.cwd(), 'migrations', '033_santa_photo_ended_links.sql'), 'utf8');
   db.exec(ended033);
   db.exec(ended033); // safe to run twice

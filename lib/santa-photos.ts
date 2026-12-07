@@ -45,13 +45,17 @@ export interface SignupRow {
   photo_count: number;
   photo_expires_at: string | null;
   photo_email_status: PhotoEmailStatus | null;
+  /** Why the receipt or the link did not arrive, in plain words */
+  email_error?: string | null;
+  photo_email_error?: string | null;
 }
 
 /** pending = being sent; null = no link sent yet */
-export type PhotoEmailStatus = 'pending' | 'sent' | 'failed';
+/** 'sent' = accepted by the mail service; 'delivered' and 'bounced' come later from Resend's webhook */
+export type PhotoEmailStatus = 'pending' | 'sent' | 'failed' | 'delivered' | 'bounced';
 
 /** pending = being sent, skipped = the daily email limit was reached; null = saved before receipts existed */
-export type EmailStatus = 'pending' | 'sent' | 'failed' | 'skipped';
+export type EmailStatus = 'pending' | 'sent' | 'failed' | 'skipped' | 'delivered' | 'bounced';
 
 /** Sign-ups accepted per IP address per hour (room for many guests on one shared Wi-Fi or phone network, stops a script) */
 export const SIGNUPS_PER_IP_PER_HOUR = 100;
@@ -130,7 +134,7 @@ export function countRecentSignups(db: Db, ip: string): number {
  */
 export function addSignup(db: Db, value: SignupValue, ip: string, now: Date = new Date()): { id: number; sendEmail: boolean } {
   const emailsToday = (db.prepare(
-    `SELECT COUNT(*) AS c FROM santa_photo_signups WHERE email_status IN ('pending', 'sent', 'failed') AND created_at >= ?`
+    `SELECT COUNT(*) AS c FROM santa_photo_signups WHERE email_status IN ('pending', 'sent', 'failed', 'delivered', 'bounced') AND created_at >= ?`
   ).get(now.toISOString().slice(0, 10)) as { c: number }).c;
   const sendEmail = emailsToday < RECEIPT_EMAILS_PER_DAY;
 
@@ -141,8 +145,8 @@ export function addSignup(db: Db, value: SignupValue, ip: string, now: Date = ne
   return { id: Number(result.lastInsertRowid), sendEmail };
 }
 
-export function setEmailStatus(db: Db, id: number, status: EmailStatus): void {
-  db.prepare('UPDATE santa_photo_signups SET email_status = ? WHERE id = ?').run(status, id);
+export function setEmailStatus(db: Db, id: number, status: EmailStatus, messageId: string | null = null): void {
+  db.prepare('UPDATE santa_photo_signups SET email_status = ?, email_message_id = ?, email_error = NULL WHERE id = ?').run(status, messageId, id);
 }
 
 /**
@@ -177,7 +181,7 @@ export function listSignups(db: Db, opts: { archived?: boolean; year?: number } 
   return db.prepare(`
     SELECT id, first_name, last_name, email, phone, picture_number, created_at, email_status, archived_at,
            (SELECT COUNT(*) FROM santa_photo_files f WHERE f.signup_id = santa_photo_signups.id) AS photo_count,
-           photo_expires_at, photo_email_status
+           photo_expires_at, photo_email_status, email_error, photo_email_error
     FROM santa_photo_signups
     WHERE archived_at IS ${opts.archived ? 'NOT NULL' : 'NULL'}${bounds ? ' AND created_at >= ? AND created_at < ?' : ''}
     ORDER BY (picture_number GLOB '*[^0-9]*'), CAST(picture_number AS INTEGER), picture_number COLLATE NOCASE, created_at, id
@@ -381,7 +385,7 @@ export function renewPhotoLink(db: Db, id: number, now: Date = new Date(), opts:
     const old = db.prepare('SELECT photo_token_hash AS hash FROM santa_photo_signups WHERE id = ?').get(id) as { hash: string | null } | undefined;
     const result = db.prepare(`
       UPDATE santa_photo_signups
-      SET photo_token_hash = ?, photo_expires_at = ?, photo_email_status = 'pending'
+      SET photo_token_hash = ?, photo_expires_at = ?, photo_email_status = 'pending', photo_email_message_id = NULL, photo_email_error = NULL
       WHERE id = ? AND EXISTS (SELECT 1 FROM santa_photo_files WHERE signup_id = ?)${opts.onlyIfNoLink ? ' AND photo_token_hash IS NULL' : ''}
     `).run(hashToken(token), linkExpiry(now), id, id);
     if (result.changes !== 1) return null;
@@ -399,8 +403,10 @@ function endLink(db: Db, tokenHash: string, reason: LinkEnd): void {
 }
 
 /** Record how sending the link went. Matched on the token that was sent, so a slow send cannot overwrite a newer link's status or one that was removed. */
-export function setPhotoEmailStatus(db: Db, id: number, token: string, status: PhotoEmailStatus): void {
-  db.prepare('UPDATE santa_photo_signups SET photo_email_status = ? WHERE id = ? AND photo_token_hash = ?').run(status, id, hashToken(token));
+export function setPhotoEmailStatus(db: Db, id: number, token: string, status: PhotoEmailStatus, messageId: string | null = null): void {
+  db.prepare(
+    'UPDATE santa_photo_signups SET photo_email_status = ?, photo_email_message_id = ?, photo_email_error = NULL WHERE id = ? AND photo_token_hash = ?'
+  ).run(status, messageId, id, hashToken(token));
 }
 
 /**
@@ -440,7 +446,7 @@ function clearLinkIfEmpty(db: Db, id: number): void {
     if (row.hash) endLink(db, row.hash, 'removed');
     db.prepare(`
       UPDATE santa_photo_signups
-      SET photo_token_hash = NULL, photo_expires_at = NULL, photo_email_status = NULL
+      SET photo_token_hash = NULL, photo_expires_at = NULL, photo_email_status = NULL, photo_email_message_id = NULL, photo_email_error = NULL
       WHERE id = ?
     `).run(id);
   })();

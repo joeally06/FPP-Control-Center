@@ -49,6 +49,8 @@ try {
       assert.strictEqual(env.FPP_BUILD, '1');
       const isolated = new Database(disposable);
       assertDatabaseReady(isolated);
+      // Already WAL, so build workers opening it together have no mode to switch (that needs an exclusive lock)
+      assert.strictEqual(isolated.pragma('journal_mode', { simple: true }), 'wal');
       assert.strictEqual((isolated.prepare('SELECT COUNT(*) n FROM jukebox_queue').get() as { n: number }).n, 0);
       isolated.close();
       assert.strictEqual(process.env.VOTES_DB_PATH, database);

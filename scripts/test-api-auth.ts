@@ -55,6 +55,7 @@ const PUBLIC_TABLE: Array<[string, string, string]> = [
   ['trivia/play/question', 'POST', 'visitor trivia'],
   ['version', 'GET', 'app version'],
   ['votes', 'GET POST', 'visitor votes; IP rate limit'],
+  ['webhooks/resend', 'POST', 'Resend delivery reports; the request signature is checked'],
   ['youtube-videos', 'GET', 'visitor page: light show videos'],
 ];
 

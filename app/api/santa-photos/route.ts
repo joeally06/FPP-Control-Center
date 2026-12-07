@@ -48,8 +48,9 @@ export async function POST(request: NextRequest) {
       const { email, pictureNumber } = result.value;
       const siteName = getSetting('site_name') ?? '';
       after(async () => {
-        const sent = await sendSantaPhotoReceipt({ email, pictureNumber, siteName }).catch(() => false);
-        setEmailStatus(db, id, sent ? 'sent' : 'failed');
+        const { sent, messageId } = await sendSantaPhotoReceipt({ email, pictureNumber, siteName })
+          .catch(() => ({ sent: false, messageId: null }));
+        setEmailStatus(db, id, sent ? 'sent' : 'failed', messageId);
       });
     }
 

@@ -22,6 +22,7 @@ const SECTIONS = [
   ['Spotify API', ['SPOTIFY_CLIENT_ID', 'SPOTIFY_CLIENT_SECRET']],
   ['Ollama LLM Configuration', ['OLLAMA_URL', 'NEXT_PUBLIC_OLLAMA_URL']],
   ['Email Configuration (SMTP)', ['SMTP_HOST', 'SMTP_PORT', 'SMTP_SECURE', 'SMTP_USER', 'SMTP_PASS']],
+  ['Email through Resend (optional)', ['RESEND_API_KEY', 'RESEND_FROM_EMAIL', 'EMAIL_REPLY_TO', 'RESEND_WEBHOOK_SECRET']],
   ['Timezone Configuration', ['NEXT_PUBLIC_TIMEZONE']],
   ['Internal API Key (for background jobs)', ['INTERNAL_API_KEY']],
 ];
