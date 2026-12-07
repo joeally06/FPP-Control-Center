@@ -18,6 +18,8 @@ import {
   listArchiveYears,
   listSignups,
   makePhotoThumbnail,
+  markPhotoDownloaded,
+  markPhotoPageOpened,
   newPhotoFileName,
   parseYear,
   PHOTO_LINK_DAYS,
@@ -68,6 +70,8 @@ async function main() {
   migrate('032_santa_photo_gallery.js')(db);
   migrate('034_santa_photo_email_tracking.js')(db);
   migrate('034_santa_photo_email_tracking.js')(db);
+  migrate('035_santa_photo_downloads.js')(db);
+  migrate('035_santa_photo_downloads.js')(db);
   const ended033 = fs.readFileSync(path.join(process.cwd(), 'migrations', '033_santa_photo_ended_links.sql'), 'utf8');
   db.exec(ended033);
   db.exec(ended033); // safe to run twice
@@ -405,7 +409,36 @@ async function main() {
   print('Test 10 OK');
 
   if (saved === undefined) delete process.env.SANTA_PHOTOS_DIR; else process.env.SANTA_PHOTOS_DIR = saved;
+  print('Test 11: opened and downloaded');
+  {
+    const id = Number(db.prepare(`INSERT INTO santa_photo_signups (first_name, last_name, email, phone, picture_number) VALUES ('Pick', 'Up', 'p@x.com', '5551234567', '900')`).run().lastInsertRowid);
+    const photoIds = ['p1.jpg', 'p2.jpg'].map((file) => Number(db.prepare('INSERT INTO santa_photo_files (signup_id, file) VALUES (?, ?)').run(id, file).lastInsertRowid));
+    const row = () => {
+      const found = listSignups(db).find((r) => r.id === id);
+      assert.ok(found);
+      return found;
+    };
+    const token = renewPhotoLink(db, id) as string;
+    assert.deepStrictEqual([row().photo_opened_at, row().downloaded_count, row().last_downloaded_at], [null, 0, null]);
+    markPhotoPageOpened(db, token, new Date('2026-12-07T22:00:00Z'));
+    markPhotoPageOpened(db, token, new Date('2026-12-08T22:00:00Z'));
+    assert.strictEqual(row().photo_opened_at, '2026-12-07 22:00:00', 'the first open is kept');
+    markPhotoDownloaded(db, photoIds[0], new Date('2026-12-07T22:01:00Z'));
+    markPhotoDownloaded(db, photoIds[0], new Date('2026-12-07T22:05:00Z'));
+    assert.deepStrictEqual([row().downloaded_count, row().last_downloaded_at], [1, '2026-12-07 22:05:00'], 'one photo twice is one photo');
+    const next = renewPhotoLink(db, id) as string;
+    assert.deepStrictEqual([row().photo_opened_at, row().downloaded_count], [null, 1], 'a new link is unopened; downloads stay');
+    markPhotoPageOpened(db, token);
+    assert.strictEqual(row().photo_opened_at, null, 'the replaced link no longer counts');
+    markPhotoPageOpened(db, next);
+    markPhotoPageOpened(db, 'not a token');
+    assert.ok(row().photo_opened_at);
+    removePhotos(db, id, () => true);
+    assert.deepStrictEqual([row().photo_opened_at, row().downloaded_count], [null, 0], 'removing the photos clears both');
+  }
+  print('Test 11 OK');
   print('All tests passed');
+
 }
 
 main()

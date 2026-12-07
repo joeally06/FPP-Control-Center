@@ -48,6 +48,10 @@ export interface SignupRow {
   /** Why the receipt or the link did not arrive, in plain words */
   email_error?: string | null;
   photo_email_error?: string | null;
+  /** When the current link's page was first opened, and how many of the photos were downloaded */
+  photo_opened_at?: string | null;
+  downloaded_count?: number;
+  last_downloaded_at?: string | null;
 }
 
 /** pending = being sent; null = no link sent yet */
@@ -181,7 +185,9 @@ export function listSignups(db: Db, opts: { archived?: boolean; year?: number } 
   return db.prepare(`
     SELECT id, first_name, last_name, email, phone, picture_number, created_at, email_status, archived_at,
            (SELECT COUNT(*) FROM santa_photo_files f WHERE f.signup_id = santa_photo_signups.id) AS photo_count,
-           photo_expires_at, photo_email_status, email_error, photo_email_error
+           photo_expires_at, photo_email_status, email_error, photo_email_error, photo_opened_at,
+           (SELECT COUNT(f.downloaded_at) FROM santa_photo_files f WHERE f.signup_id = santa_photo_signups.id) AS downloaded_count,
+           (SELECT MAX(f.downloaded_at) FROM santa_photo_files f WHERE f.signup_id = santa_photo_signups.id) AS last_downloaded_at
     FROM santa_photo_signups
     WHERE archived_at IS ${opts.archived ? 'NOT NULL' : 'NULL'}${bounds ? ' AND created_at >= ? AND created_at < ?' : ''}
     ORDER BY (picture_number GLOB '*[^0-9]*'), CAST(picture_number AS INTEGER), picture_number COLLATE NOCASE, created_at, id
@@ -385,7 +391,7 @@ export function renewPhotoLink(db: Db, id: number, now: Date = new Date(), opts:
     const old = db.prepare('SELECT photo_token_hash AS hash FROM santa_photo_signups WHERE id = ?').get(id) as { hash: string | null } | undefined;
     const result = db.prepare(`
       UPDATE santa_photo_signups
-      SET photo_token_hash = ?, photo_expires_at = ?, photo_email_status = 'pending', photo_email_message_id = NULL, photo_email_error = NULL
+      SET photo_token_hash = ?, photo_expires_at = ?, photo_email_status = 'pending', photo_email_message_id = NULL, photo_email_error = NULL, photo_opened_at = NULL
       WHERE id = ? AND EXISTS (SELECT 1 FROM santa_photo_files WHERE signup_id = ?)${opts.onlyIfNoLink ? ' AND photo_token_hash IS NULL' : ''}
     `).run(hashToken(token), linkExpiry(now), id, id);
     if (result.changes !== 1) return null;
@@ -446,7 +452,7 @@ function clearLinkIfEmpty(db: Db, id: number): void {
     if (row.hash) endLink(db, row.hash, 'removed');
     db.prepare(`
       UPDATE santa_photo_signups
-      SET photo_token_hash = NULL, photo_expires_at = NULL, photo_email_status = NULL, photo_email_message_id = NULL, photo_email_error = NULL
+      SET photo_token_hash = NULL, photo_expires_at = NULL, photo_email_status = NULL, photo_email_message_id = NULL, photo_email_error = NULL, photo_opened_at = NULL
       WHERE id = ?
     `).run(id);
   })();
@@ -532,6 +538,26 @@ export function findPhotoByToken(db: Db, token: unknown, now: Date = new Date())
   const photos = db.prepare('SELECT id, file FROM santa_photo_files WHERE signup_id = ? ORDER BY id').all(row.id) as { id: number; file: string }[];
   if (photos.length === 0) return { status: 'invalid' };
   return { status: 'ok', pictureNumber: row.picture_number, photos };
+}
+
+/** Notes the first time the current link's page was opened. Never throws: the visitor gets the page either way. */
+export function markPhotoPageOpened(db: Db, token: unknown, now: Date = new Date()): void {
+  if (!isConfirmTokenShape(token)) return;
+  try {
+    db.prepare('UPDATE santa_photo_signups SET photo_opened_at = ? WHERE photo_token_hash = ? AND photo_opened_at IS NULL')
+      .run(toDbTimestamp(now), hashToken(token));
+  } catch (error) {
+    console.error('Could not record that a photo page was opened:', error);
+  }
+}
+
+/** Notes that a photo's full-size file was sent. Never throws: the download goes ahead either way. */
+export function markPhotoDownloaded(db: Db, photoId: number, now: Date = new Date()): void {
+  try {
+    db.prepare('UPDATE santa_photo_files SET downloaded_at = ? WHERE id = ?').run(toDbTimestamp(now), photoId);
+  } catch (error) {
+    console.error('Could not record a photo download:', error);
+  }
 }
 
 const photoAttempts = new Map<string, { count: number; windowStart: number }>();

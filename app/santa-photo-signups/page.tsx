@@ -20,6 +20,9 @@ interface Signup {
   email_status: 'pending' | 'sent' | 'failed' | 'skipped' | 'delivered' | 'bounced' | null;
   email_error?: string | null;
   photo_email_error?: string | null;
+  photo_opened_at?: string | null;
+  downloaded_count?: number;
+  last_downloaded_at?: string | null;
   archived_at: string | null;
   photo_count: number;
   photo_expires_at: string | null;
@@ -53,6 +56,18 @@ function EmailBadge({ status, error }: { status: Signup['email_status']; error?:
   return <span className="text-xs text-adm-faint">—</span>;
 }
 
+/** Whether the visitor got them. Downloads are the sure sign: some mail services open links by themselves. */
+function pickupText(signup: Signup): string | null {
+  if (signup.downloaded_count) {
+    const last = signup.last_downloaded_at ? ` · last ${formatDateTime(signup.last_downloaded_at, 'medium')}` : '';
+    // Downloads are kept across a resend, so say when the newest link has not been looked at
+    const unopened = signup.photo_expires_at && !signup.photo_opened_at ? ' · new link not opened' : '';
+    return `Downloaded ${signup.downloaded_count} of ${signup.photo_count}${last}${unopened}`;
+  }
+  if (signup.photo_opened_at) return `Opened ${formatDateTime(signup.photo_opened_at, 'medium')}, nothing downloaded`;
+  return signup.photo_expires_at ? 'Not opened yet' : null;
+}
+
 /** The photos and their one emailed link: none, not sent yet, being emailed, emailed (with the day the link stops working), or failed */
 function PhotoBadge({ signup }: { signup: Signup }) {
   if (!signup.photo_count) return <span className="text-xs text-adm-faint">No photos</span>;
@@ -66,6 +81,7 @@ function PhotoBadge({ signup }: { signup: Signup }) {
         : signup.photo_email_status === 'sent' ? <span className={badge.ok}>link sent</span>
         : <span className={badge.warn}>link not sent yet</span>}
       {signup.photo_email_error && <span className="text-xs text-adm-faint">{signup.photo_email_error}</span>}
+      {pickupText(signup) && <span className="text-xs text-adm-soft">{pickupText(signup)}</span>}
       <span className="text-xs text-adm-faint">
         {count}
         {signup.photo_expires_at && (signup.photo_expired ? ' · link expired' : ` · link works until ${formatDateTime(signup.photo_expires_at, 'medium')}`)}

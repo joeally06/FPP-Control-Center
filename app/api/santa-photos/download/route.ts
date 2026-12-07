@@ -7,7 +7,7 @@ import { open } from 'fs/promises';
 import { Readable } from 'stream';
 import db from '@/lib/database';
 import { getClientIP } from '@/lib/rate-limit';
-import { allowPhotoAttempt, findPhotoByToken, makePhotoThumbnail, PHOTO_CONTENT_TYPES, PHOTO_LINK_MESSAGES, photoFilePath } from '@/lib/santa-photos';
+import { allowPhotoAttempt, findPhotoByToken, makePhotoThumbnail, markPhotoDownloaded, PHOTO_CONTENT_TYPES, PHOTO_LINK_MESSAGES, photoFilePath } from '@/lib/santa-photos';
 
 const NOT_AVAILABLE = { error: 'This picture is not available right now. Please try again later.' };
 
@@ -70,7 +70,11 @@ export async function GET(request: NextRequest) {
     const extension = photo.file.split('.').pop() ?? 'jpg';
     // The picture number was checked when the sign-up was saved; keep only plain characters in the file name anyway
     const safeNumber = found.pictureNumber.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'picture';
-    return new NextResponse(Readable.toWeb(handle.createReadStream()) as ReadableStream, {
+    // Counted once the whole file has been read out, so a cancelled download does not count. A HEAD request only
+    // looks (link checkers send them).
+    const file = handle.createReadStream();
+    if (request.method !== 'HEAD') file.once('end', () => markPhotoDownloaded(db, photo.id));
+    return new NextResponse(Readable.toWeb(file) as ReadableStream, {
       headers: {
         'Content-Type': PHOTO_CONTENT_TYPES[extension] ?? 'application/octet-stream',
         'Content-Length': String(size),

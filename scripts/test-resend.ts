@@ -103,6 +103,8 @@ async function main() {
   db.exec(fs.readFileSync(path.join(process.cwd(), 'migrations', '033_santa_photo_ended_links.sql'), 'utf8'));
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   (require(path.join(process.cwd(), 'migrations', '034_santa_photo_email_tracking.js')) as (database: Database.Database) => void)(db);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  (require(path.join(process.cwd(), 'migrations', '035_santa_photo_downloads.js')) as (database: Database.Database) => void)(db);
   const value = validateSignup({ firstName: 'Ann', lastName: 'Lee', email: 'a@b.com', phone: '5551234567', pictureNumber: '1' });
   assert.ok(value.ok);
   if (!value.ok) throw new Error('unreachable');

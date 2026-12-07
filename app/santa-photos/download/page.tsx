@@ -1,7 +1,7 @@
 import type { Metadata } from 'next';
 import Link from 'next/link';
 import db from '@/lib/database';
-import { findPhotoByToken, PHOTO_LINK_MESSAGES } from '@/lib/santa-photos';
+import { findPhotoByToken, markPhotoPageOpened, PHOTO_LINK_MESSAGES } from '@/lib/santa-photos';
 import ThemedJukeboxWrapper from '@/components/ThemedJukeboxWrapper';
 
 export const metadata: Metadata = {
@@ -20,6 +20,7 @@ export default async function SantaPhotoDownloadPage({
 }) {
   const { token } = await searchParams;
   const found = findPhotoByToken(db, token);
+  if (found.status === 'ok') markPhotoPageOpened(db, token); // shown to the admin
   const safeToken = encodeURIComponent(typeof token === 'string' ? token : '');
 
   return (

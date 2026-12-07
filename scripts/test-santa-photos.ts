@@ -64,8 +64,10 @@ try {
   migrate032(db);
   // eslint-disable-next-line @typescript-eslint/no-require-imports
   (require(path.join(process.cwd(), 'migrations', '034_santa_photo_email_tracking.js')) as (database: Database.Database) => void)(db);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  (require(path.join(process.cwd(), 'migrations', '035_santa_photo_downloads.js')) as (database: Database.Database) => void)(db);
   const columns = (db.prepare('PRAGMA table_info(santa_photo_signups)').all() as { name: string }[]).map((c) => c.name);
-  assert.deepStrictEqual(columns, ['id', 'first_name', 'last_name', 'email', 'phone', 'picture_number', 'ip_address', 'created_at', 'email_status', 'archived_at', 'photo_file', 'photo_uploaded_at', 'photo_token_hash', 'photo_expires_at', 'photo_email_status', 'email_message_id', 'email_error', 'photo_email_message_id', 'photo_email_error']);
+  assert.deepStrictEqual(columns, ['id', 'first_name', 'last_name', 'email', 'phone', 'picture_number', 'ip_address', 'created_at', 'email_status', 'archived_at', 'photo_file', 'photo_uploaded_at', 'photo_token_hash', 'photo_expires_at', 'photo_email_status', 'email_message_id', 'email_error', 'photo_email_message_id', 'photo_email_error', 'photo_opened_at']);
   const old = db.prepare('SELECT email_status, archived_at FROM santa_photo_signups WHERE first_name = ?').get('Old') as Record<string, unknown>;
   assert.deepStrictEqual({ ...old }, { email_status: null, archived_at: null }, 'old rows keep working');
   db.prepare('DELETE FROM santa_photo_signups').run();
