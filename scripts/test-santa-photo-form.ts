@@ -8,6 +8,7 @@ import path from 'path';
 import Database from 'better-sqlite3';
 import { NextRequest } from 'next/server';
 import { migrateDatabase } from './database-migrations';
+import { matchesSignup } from '../lib/santa-photo-search';
 
 function print(msg: string) {
   console.log('[test-santa-photo-form] ' + msg);
@@ -69,6 +70,12 @@ async function main() {
   add({ pictureNumber: 'A12' });
   assert.deepStrictEqual(lib.listSignups(db).map((r) => r.same_number_count).sort(), [1, 1, 1, 2, 2]);
   assert.ok(lib.signupsToCsv(lib.listSignups(db)).includes('"gran@example.com"'));
+
+  const row = { first_name: 'Ann', last_name: "O'Neil", email: 'ann@example.com', second_email: 'gran@example.com', phone: '(555) 123-4567', picture_number: '42' };
+  for (const hit of ['', '  ', '42', 'ann', "o'neil", 'ANN O', 'gran@', '5551234567', '555-123', 'neil 42']) {
+    assert.strictEqual(matchesSignup(row, hit), true, `should find: ${hit}`);
+  }
+  for (const miss of ['43', 'bob', 'ann bob', '999999']) assert.strictEqual(matchesSignup(row, miss), false, `should not find: ${miss}`);
 
   print('Test 4: receipts to one address are limited');
   db.prepare('DELETE FROM santa_photo_signups').run();

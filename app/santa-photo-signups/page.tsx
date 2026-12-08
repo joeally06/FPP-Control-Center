@@ -6,6 +6,7 @@ import { useRouter } from 'next/navigation';
 import AdminLayout from '@/components/AdminLayout';
 import { useConfirm, useNotify } from '@/components/admin/AdminFeedback';
 import { formatDateTime, parseDbTimestamp } from '@/lib/time-utils';
+import { matchesSignup } from '@/lib/santa-photo-search';
 import { AdminH1, AdminText } from '@/components/admin/Typography';
 import { badge, button, card, dangerButton, eyebrow, insetBox, sizedField, smallButton, tabClass } from '@/components/admin/ui-classes';
 
@@ -117,6 +118,8 @@ export default function SantaPhotoSignupsPage() {
   // The Archived tab can show one year (null = all years); like the tab, an answer for a year that was left is thrown away
   const [year, setYear] = useState<number | null>(null);
   // The sign-up being corrected, with the fields as typed
+  // Narrows the rows shown; the counts and the buttons above keep acting on the whole list
+  const [search, setSearch] = useState('');
   const [editing, setEditing] = useState<{ id: number; firstName: string; lastName: string; email: string; phone: string; pictureNumber: string; secondEmail: string; hadPhotos: boolean; oldEmail: string } | null>(null);
   const [years, setYears] = useState<number[]>([]);
   const yearRef = useRef<number | null>(null);
@@ -492,6 +495,8 @@ export default function SantaPhotoSignupsPage() {
     );
   };
 
+  const shown = signups.filter((s) => matchesSignup(s, search));
+
   if (status === 'loading' || loading) {
     return (
       <AdminLayout>
@@ -611,16 +616,34 @@ export default function SantaPhotoSignupsPage() {
           </form>
         )}
 
+        {signups.length > 0 && (
+          <div className="mb-4 flex flex-wrap items-center gap-3">
+            <input
+              type="search"
+              value={search}
+              onChange={(e) => setSearch(e.target.value)}
+              placeholder="Search picture number, name, email or phone"
+              aria-label="Search sign-ups"
+              className={`${sizedField} w-full sm:max-w-sm`}
+            />
+            {search.trim() && (
+              <span role="status" className="text-xs text-adm-faint">
+                Showing {shown.length} of {signups.length}
+              </span>
+            )}
+          </div>
+        )}
+
         {/* One file chooser for every row's Upload button */}
         <input ref={fileInput} type="file" accept="image/jpeg,image/png,image/webp" multiple onChange={uploadPhotos} className="hidden" />
 
 
         <div className="overflow-hidden rounded-2xl border border-adm-line bg-adm-surface">
-          {signups.length > 0 ? (
+          {shown.length > 0 ? (
             <>
               {/* Phones: one card per sign-up */}
               <ul className="divide-y divide-adm-line md:hidden">
-                {signups.map((s) => (
+                {shown.map((s) => (
                   <li key={s.id} className="flex items-start gap-3 p-4">
                     <div className="min-w-0 flex-1">
                       <p className="text-sm font-semibold text-adm-text">
@@ -656,7 +679,7 @@ export default function SantaPhotoSignupsPage() {
                     </tr>
                   </thead>
                   <tbody className="divide-y divide-adm-line">
-                    {signups.map((s) => (
+                    {shown.map((s) => (
                       <tr key={s.id} className="transition-colors hover:bg-adm-hover">
                         <td className="px-4 py-3 font-mono text-[13px] text-adm-text">{s.picture_number} <SameNumber signup={s} /></td>
                         <td className="px-4 py-3 text-sm font-semibold text-adm-text">{s.first_name}</td>
@@ -678,7 +701,7 @@ export default function SantaPhotoSignupsPage() {
             </>
           ) : (
             <div className="p-8 text-center">
-              <AdminText>{view === 'active' ? 'No one has signed up yet.' : 'Nothing has been archived.'}</AdminText>
+              <AdminText>{signups.length > 0 ? 'No sign-ups match your search.' : view === 'active' ? 'No one has signed up yet.' : 'Nothing has been archived.'}</AdminText>
             </div>
           )}
         </div>
