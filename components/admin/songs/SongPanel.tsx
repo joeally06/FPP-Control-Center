@@ -6,7 +6,9 @@ import { MAX_CATEGORY_LENGTH } from '@/lib/jukebox-display';
 import { AdminLabel } from '@/components/admin/Typography';
 import { accentButton, badge, button, field, iconButton, notice, textLink } from '@/components/admin/ui-classes';
 
-import { SpotifySearchResult, LocalAudioFile, Message, AUDIO, CHIP, SongArt, ListedSong } from './song-ui';
+import { SpotifySearchResult, LocalAudioFile, Message, AUDIO, CHIP, SongArt, ListedSong, mergeSearchResults } from './song-ui';
+
+const SEARCH_PAGE_SIZE = 8;
 interface SongPanelProps {
   song: ListedSong;
   /** The playlist being edited; null edits the song's default details */
@@ -24,6 +26,8 @@ export default function SongPanel({ song, playlist, categories, normalVolume, on
   const pictureInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState(song.title ? `${song.title} ${song.artist ?? ''}`.trim() : song.name.replace(/[_-]+/g, ' '));
   const [results, setResults] = useState<SpotifySearchResult[] | null>(null);
+  // What "Show more results" continues: the words that were searched and how far into Spotify's list we are
+  const [searched, setSearched] = useState({ text: '', offset: 0, hasMore: false });
   const [manual, setManual] = useState(false);
   const songDetails = () => ({
     trackName: song.title ?? '',
@@ -65,15 +69,20 @@ export default function SongPanel({ song, playlist, categories, normalVolume, on
     return data;
   }
 
-  async function searchSpotify() {
-    if (!query.trim()) return;
-    setBusy('search');
+  // A new search starts over with the words typed now; "Show more" asks for the next page of the last search
+  async function searchSpotify(more = false) {
+    const text = more ? searched.text : query.trim();
+    if (!text) return;
+    const offset = more ? searched.offset : 0;
+    setBusy(more ? 'more' : 'search');
     setMessage(null);
     try {
-      const response = await fetch(`/api/spotify/search?q=${encodeURIComponent(query)}&limit=8`);
+      const response = await fetch(`/api/spotify/search?q=${encodeURIComponent(text)}&limit=${SEARCH_PAGE_SIZE}&offset=${offset}`);
       const data = await response.json().catch(() => ({}));
       if (!response.ok) throw new Error(data.error || 'Spotify search failed');
-      setResults(data.results ?? []);
+      const found: SpotifySearchResult[] = data.results ?? [];
+      setResults((shown) => (more && shown ? mergeSearchResults(shown, found) : found));
+      setSearched({ text, offset: offset + found.length, hasMore: found.length === SEARCH_PAGE_SIZE });
     } catch (error) {
       setMessage({ ok: false, text: error instanceof Error ? error.message : 'Spotify search failed' });
     } finally {
@@ -228,7 +237,7 @@ export default function SongPanel({ song, playlist, categories, normalVolume, on
             aria-label="Search Spotify"
             className={`${field} min-w-0 flex-1`}
           />
-          <button onClick={searchSpotify} disabled={busy !== null || !query.trim()} className={`${button} shrink-0`}>
+          <button onClick={() => searchSpotify()} disabled={busy !== null || !query.trim()} className={`${button} shrink-0`}>
             {busy === 'search' ? 'Searching…' : 'Find on Spotify'}
           </button>
         </div>
@@ -292,6 +301,12 @@ export default function SongPanel({ song, playlist, categories, normalVolume, on
               ))}
             </ul>
           )
+        )}
+
+        {results !== null && searched.hasMore && (
+          <button onClick={() => searchSpotify(true)} disabled={busy !== null} className={`${button} self-start`}>
+            {busy === 'more' ? 'Loading…' : 'Show more results'}
+          </button>
         )}
 
         <button

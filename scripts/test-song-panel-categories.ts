@@ -2,7 +2,8 @@ import assert from 'assert';
 import { createElement } from 'react';
 import { renderToStaticMarkup } from 'react-dom/server';
 import SongPanel from '../components/admin/songs/SongPanel';
-import type { ListedSong } from '../components/admin/songs/song-ui';
+import { mergeSearchResults, type ListedSong, type SpotifySearchResult } from '../components/admin/songs/song-ui';
+import { parseSearchOffset } from '../lib/spotify-token';
 
 function print(msg: string) {
   console.log('[test-song-panel-categories] ' + msg);
@@ -36,5 +37,18 @@ assert.ok(/id="song-volume"[^>]*value="80"/.test(renderVolume(null, 80)) || /val
 assert.ok(renderVolume(null, 80).includes('Normal: 80'));
 assert.ok(renderVolume(35, 80).includes('Own level: 35'));
 assert.ok(renderVolume(null, null).includes('Normal level not set'));
+
+print('Test 5: "Show more results" adds the next page after the ones shown, without listing a song twice');
+const hit = (id: string): SpotifySearchResult => ({ id, name: id, artist: 'A', album: 'B', albumArt: '', spotifyUri: 'spotify:track:' + id, previewUrl: null });
+assert.deepStrictEqual(mergeSearchResults([hit('1'), hit('2')], [hit('3'), hit('4')]).map((r) => r.id), ['1', '2', '3', '4']);
+assert.deepStrictEqual(mergeSearchResults([hit('1'), hit('2')], [hit('2'), hit('3')]).map((r) => r.id), ['1', '2', '3'], 'a repeat is skipped');
+assert.deepStrictEqual(mergeSearchResults([hit('1')], []).map((r) => r.id), ['1']);
+
+print('Test 6: the offset a search may ask Spotify for');
+assert.strictEqual(parseSearchOffset(null, 8), 0, 'no offset = first page');
+assert.strictEqual(parseSearchOffset('', 8), 0);
+assert.strictEqual(parseSearchOffset('16', 8), 16);
+assert.strictEqual(parseSearchOffset('992', 8), 992, 'offset + limit may reach 1000');
+for (const bad of ['993', '1000', '-1', '1.5', 'abc', '8 ', '99999', '1e2']) assert.strictEqual(parseSearchOffset(bad, 8), null, bad);
 
 print('All tests passed');

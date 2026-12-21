@@ -202,17 +202,28 @@ export function extractTrackMetadata(track: SpotifyTrack | null | undefined): Sp
   };
 }
 
+/** Spotify's search cannot reach past this many results (offset + limit) */
+export const SEARCH_MAX_RESULTS = 1000;
+
+/** The offset query parameter as a number: absent means 0; null when it is not a whole number that stays within what Spotify allows */
+export function parseSearchOffset(value: string | null, limit: number): number | null {
+  if (value === null || value === '') return 0;
+  if (!/^\d{1,4}$/.test(value)) return null;
+  const offset = Number(value);
+  return offset + limit <= SEARCH_MAX_RESULTS ? offset : null;
+}
+
 /**
  * Search Spotify for tracks with a custom query
  * Returns multiple results for manual selection
  */
-export async function searchSpotify(query: string, limit: number = 10) {
+export async function searchSpotify(query: string, limit: number = 10, offset: number = 0) {
   const token = await getSpotifyToken();
   
   const cleanQuery = cleanSequenceName(query);
   
   const response = await fetch(
-    `https://api.spotify.com/v1/search?q=${encodeURIComponent(cleanQuery)}&type=track&limit=${limit}`,
+    `https://api.spotify.com/v1/search?q=${encodeURIComponent(cleanQuery)}&type=track&limit=${limit}&offset=${offset}`,
     {
       headers: {
         'Authorization': `Bearer ${token}`

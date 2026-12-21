@@ -1,6 +1,6 @@
 import { NextResponse } from 'next/server';
 import { requireAdmin } from '@/lib/auth-helpers';
-import { searchSpotify } from '@/lib/spotify-token';
+import { parseSearchOffset, searchSpotify } from '@/lib/spotify-token';
 
 // A track in Spotify's search response, with the fields this route returns
 interface SpotifySearchTrack {
@@ -30,7 +30,13 @@ export async function GET(request: Request) {
       return NextResponse.json({ error: 'Query parameter required' }, { status: 400 });
     }
 
-    const results = await searchSpotify(query, limit);
+    // The admin pages through results with "Show more results"
+    const offset = parseSearchOffset(searchParams.get('offset'), limit);
+    if (offset === null) {
+      return NextResponse.json({ error: 'offset must be a whole number, and offset + limit at most 1000' }, { status: 400 });
+    }
+
+    const results = await searchSpotify(query, limit, offset);
 
     return NextResponse.json({
       results: results.map((track: SpotifySearchTrack) => ({

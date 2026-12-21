@@ -15,6 +15,12 @@ export interface SpotifySearchResult {
   previewUrl: string | null;
 }
 
+/** Adds the next page of search results after the ones already shown, skipping any song listed twice */
+export function mergeSearchResults(shown: SpotifySearchResult[], next: SpotifySearchResult[]): SpotifySearchResult[] {
+  const seen = new Set(shown.map((result) => result.id));
+  return [...shown, ...next.filter((result) => !seen.has(result.id))];
+}
+
 export interface LocalAudioFile {
   name: string;
   size: number;
