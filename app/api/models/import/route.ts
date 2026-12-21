@@ -2,8 +2,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { toErrorMessage } from '@/lib/api-errors';
 import { requireAdmin } from '@/lib/auth-helpers';
 import db from '@/lib/database';
-import { ModelImportError, replaceFppModels, type ModelImportRow } from '@/lib/model-import';
-import ExcelJS from 'exceljs';
+import { MAX_IMPORT_BYTES, ModelImportError, parseModelWorkbook, replaceFppModels, type ModelImportRow } from '@/lib/model-import';
 
 export async function POST(request: NextRequest) {
   try {
@@ -30,44 +29,22 @@ export async function POST(request: NextRequest) {
       }, { status: 400 });
     }
 
-    // Read file as ArrayBuffer and parse with exceljs
-    const bytes = await file.arrayBuffer();
-
-    // Parse Excel file using exceljs
-    const workbook = new ExcelJS.Workbook();
-    await workbook.xlsx.load(bytes);
-    const worksheet = workbook.worksheets[0];
-    
-    if (!worksheet) {
-      return NextResponse.json({ 
-        error: 'Excel file has no worksheets' 
-      }, { status: 400 });
+    if (file.size > MAX_IMPORT_BYTES) {
+      return NextResponse.json({
+        error: `The file is too large (${Math.round(file.size / 1024 / 1024)} MB). The most the import reads is ${MAX_IMPORT_BYTES / 1024 / 1024} MB.`
+      }, { status: 413 });
     }
 
-    // Convert worksheet to JSON array
-    const data: ModelImportRow[] = [];
-    const headers: string[] = [];
-    
-    worksheet.eachRow((row, rowNumber) => {
-      if (rowNumber === 1) {
-        // First row is headers
-        row.eachCell((cell, colNumber) => {
-          headers[colNumber - 1] = String(cell.value || '');
-        });
-      } else {
-        // Data rows
-        const rowData: Record<string, unknown> = {};
-        row.eachCell((cell, colNumber) => {
-          const header = headers[colNumber - 1];
-          if (header) {
-            rowData[header] = cell.value;
-          }
-        });
-        if (Object.keys(rowData).length > 0) {
-          data.push({ rowNumber, values: rowData });
-        }
+    // Read the first sheet: its first row names the columns, the rest are models
+    let data: ModelImportRow[];
+    try {
+      data = parseModelWorkbook(await file.arrayBuffer());
+    } catch (error) {
+      if (error instanceof ModelImportError) {
+        return NextResponse.json({ error: error.message, problems: error.problems }, { status: 400 });
       }
-    });
+      throw error;
+    }
 
     if (data.length === 0) {
       return NextResponse.json({ 
