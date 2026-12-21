@@ -7,6 +7,7 @@ import { getSetting } from '@/lib/settings';
 import { activePlaylistNames, listAdminPlaylists, listJukeboxPlaylists, listVisitorPlaylists, readStoredSchedule } from '@/lib/jukebox-playlists';
 import { buildLiveStatus } from '@/lib/jukebox-live-status';
 import { buildSetupChecklist, listAdminSongs, readAudioState } from '@/lib/jukebox-songs';
+import { getNormalVolume } from '@/lib/song-volume';
 import { listThemeAssets } from '@/lib/theme-assets';
 import { THEME_PRESETS, normalizeThemeId } from '@/lib/themes/theme-config';
 import { APP_TIMEZONE } from '@/lib/time-utils';
@@ -52,7 +53,7 @@ export async function GET(request: NextRequest) {
       locationLimited: Boolean(location?.is_active),
     });
 
-    return NextResponse.json({ songs, checklist, playlists: listAdminPlaylists(db), live });
+    return NextResponse.json({ songs, checklist, playlists: listAdminPlaylists(db), live, normalVolume: getNormalVolume(db) });
   } catch (error) {
     console.error('Error in GET /api/admin/jukebox-setup:', error);
     return NextResponse.json({ error: 'Failed to load the jukebox setup' }, { status: 500 });

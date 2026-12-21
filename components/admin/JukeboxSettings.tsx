@@ -33,6 +33,8 @@ export function RequestRulesSettings() {
   const confirmAction = useConfirm();
   const [rateLimit, setRateLimit] = useState<number>(3);
   const [insertMode, setInsertMode] = useState<string>('after_current');
+  // null until it has been set; songs without their own volume play at this level
+  const [normalVolume, setNormalVolume] = useState<number | null>(null);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [success, setSuccess] = useState('');
@@ -52,6 +54,8 @@ export function RequestRulesSettings() {
         const data = await response.json();
         setRateLimit(parseInt(data.settings.jukebox_rate_limit || '3', 10));
         setInsertMode(data.settings.jukebox_insert_mode || 'after_current');
+        const normal = parseInt(data.settings.song_volume_normal ?? '', 10);
+        setNormalVolume(Number.isNaN(normal) ? null : normal);
       }
     } catch (err) {
       console.error('Error fetching jukebox settings:', err);
@@ -119,7 +123,9 @@ export function RequestRulesSettings() {
         body: JSON.stringify({
           settings: {
             jukebox_rate_limit: rateLimit.toString(),
-            jukebox_insert_mode: insertMode
+            jukebox_insert_mode: insertMode,
+            // Only sent once it has been set, so saving other settings never invents a volume
+            ...(normalVolume !== null ? { song_volume_normal: normalVolume.toString() } : {})
           }
         })
       });
@@ -179,6 +185,26 @@ export function RequestRulesSettings() {
             <span className="text-adm-muted">1 (strict)</span>
             <span className="text-adm-muted">5 (moderate)</span>
             <span className="text-adm-muted">10 (generous)</span>
+          </div>
+        </section>
+
+        {/* Normal volume Section */}
+        <section className="mt-6 border-t border-adm-line pt-5">
+          <AdminH3 className="mb-0.5">Normal volume</AdminH3>
+          <AdminTextMuted>
+            The volume FPP plays songs at unless a song has its own level (set in Playlists &amp; songs). Moving the slider and saving starts using it; until you set it, FPP&apos;s volume is only changed for songs with their own level.
+          </AdminTextMuted>
+          <div className="mt-4 flex items-center gap-4">
+            <input
+              type="range"
+              min="0"
+              max="100"
+              value={normalVolume ?? 70}
+              onChange={(e) => setNormalVolume(parseInt(e.target.value, 10))}
+              aria-label="Normal volume"
+              className="h-7 flex-1 cursor-pointer accent-adm-accent"
+            />
+            <span className="w-16 text-center font-mono text-2xl font-semibold text-adm-text">{normalVolume ?? '—'}</span>
           </div>
         </section>
 

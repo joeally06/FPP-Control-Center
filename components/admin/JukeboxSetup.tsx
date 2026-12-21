@@ -52,7 +52,7 @@ export default function JukeboxSetup({ initialTab }: { initialTab?: string }) {
   const [cacheInfo, setCacheInfo] = useState<{ count: number; lastUpdated: string | null } | null>(null);
   const [syncing, setSyncing] = useState(false);
   const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
-  const [setup, setSetup] = useState<{ songs: AdminSong[]; checklist: ChecklistItem[]; playlists: AdminPlaylist[]; live: LiveStatusData } | null>(null);
+  const [setup, setSetup] = useState<{ songs: AdminSong[]; checklist: ChecklistItem[]; playlists: AdminPlaylist[]; live: LiveStatusData; normalVolume: number | null } | null>(null);
   const [savingStart, setSavingStart] = useState(false);
   // Goes up when the box clears the typed start, so the Countdown form drops its copy (its other unsaved edits stay)
   const [startClearedCount, setStartClearedCount] = useState(0);
@@ -291,6 +291,7 @@ export default function JukeboxSetup({ initialTab }: { initialTab?: string }) {
           allSongsKey={songsKey}
           songs={setup?.songs ?? null}
           playlists={setup?.playlists ?? []}
+          normalVolume={setup?.normalVolume ?? null}
           reloadKey={reloadKey}
           filter={songFilter}
           onFilterChange={setSongFilter}

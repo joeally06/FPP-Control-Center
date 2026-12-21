@@ -5,6 +5,7 @@ import { getSettings, getSettingsDetailed, updateSettings } from '@/lib/settings
 import { VISITOR_BOOLEAN_SETTINGS, VISITOR_SETTING_LIMITS } from '@/lib/jukebox-display';
 import { isManualShowStart } from '@/lib/show-schedule';
 import { parseSantaDailyCap, SANTA_DAILY_CAP_MAX } from '@/lib/santa-confirmation';
+import { NORMAL_VOLUME_KEY, normalizeSongVolume } from '@/lib/song-volume';
 import { parseTriviaSetting, TRIVIA_SETTING_LIMITS, type TriviaSettingKey } from '@/lib/trivia-logic';
 
 /**
@@ -88,6 +89,17 @@ export async function PUT(request: NextRequest) {
       if (!validModes.includes(mode)) {
         return NextResponse.json(
           { error: `jukebox_insert_mode must be one of: ${validModes.join(', ')}` },
+          { status: 400 }
+        );
+      }
+    }
+
+    if (NORMAL_VOLUME_KEY in settings) {
+      try {
+        if (normalizeSongVolume(settings[NORMAL_VOLUME_KEY]) === null) throw new Error('required');
+      } catch {
+        return NextResponse.json(
+          { error: `${NORMAL_VOLUME_KEY} must be a whole number from 0 to 100` },
           { status: 400 }
         );
       }

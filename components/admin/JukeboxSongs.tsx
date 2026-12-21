@@ -18,6 +18,8 @@ interface JukeboxSongsProps {
   songs: AdminSong[] | null;
   /** Playlists whose songs are known, for the picker */
   playlists: AdminPlaylist[];
+  /** The volume songs without their own level play at; null until it has been set */
+  normalVolume: number | null;
   /** Changes after a Sync from FPP so the open playlist's songs are read again */
   reloadKey: number;
   filter: SongFilter;
@@ -29,7 +31,7 @@ interface JukeboxSongsProps {
 }
 
 /** Jukebox → Playlists & songs: every song visitors can request, with its title, category and phone audio. Pick a playlist to give its songs their own details. */
-export default function JukeboxSongs({ songs, playlists, reloadKey, filter, onFilterChange, allSongsKey, onChanged }: JukeboxSongsProps) {
+export default function JukeboxSongs({ songs, playlists, normalVolume, reloadKey, filter, onFilterChange, allSongsKey, onChanged }: JukeboxSongsProps) {
   const [search, setSearch] = useState('');
   const [selectedName, setSelectedName] = useState<string | null>(null);
   const [autoFill, setAutoFill] = useState<{ done: number; total: number } | null>(null);
@@ -336,6 +338,7 @@ export default function JukeboxSongs({ songs, playlists, reloadKey, filter, onFi
                             song.artist || (song.title ? 'Unknown artist' : 'No title yet'),
                             song.ownDetails ? 'Own details' : null,
                             song.category,
+                            song.volume != null ? `Volume ${song.volume}` : null,
                             song.durationSeconds != null ? formatClock(song.durationSeconds) : null,
                           ].filter(Boolean).join(' · ')}
                         </span>
@@ -370,6 +373,7 @@ export default function JukeboxSongs({ songs, playlists, reloadKey, filter, onFi
           song={selected}
           playlist={playlist}
           categories={categories}
+          normalVolume={normalVolume}
           onClose={() => setSelectedName(null)}
           onChanged={refresh}
         />

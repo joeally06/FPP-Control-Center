@@ -1,6 +1,7 @@
 import type Database from 'better-sqlite3';
 import { existsSync, readdirSync, readFileSync } from 'fs';
 import { join } from 'path';
+import { getSongVolume } from './song-volume';
 
 // The admin's view of every song visitors can request (Settings → Jukebox → Songs), and the
 // setup checklist at the top of that page. Reads SQLite and the phone-audio files only.
@@ -17,6 +18,8 @@ export interface AdminSong {
   album: string | null;
   albumArt: string | null;
   category: string | null;
+  /** Volume (0-100) FPP plays this song at; null = the normal volume */
+  volume: number | null;
   durationSeconds: number | null;
   /** The audio file FPP plays with this sequence, from its playlists */
   mediaName: string | null;
@@ -108,13 +111,14 @@ interface SongRow {
   album_art_url: string | null;
   duration_seconds: number | null;
   category: string | null;
+  volume: number | null;
 }
 
 /** Every cached song in playlist order, with its Media Library details, category and phone audio. */
 export function listAdminSongs(db: Database.Database, audio: AudioState): AdminSong[] {
   const rows = db.prepare(`
     SELECT cs.sequence_name, sm.track_name, sm.artist_name, sm.album_name, sm.album_art_url,
-           d.duration_seconds, d.category
+           d.duration_seconds, d.category, d.volume
     FROM cached_sequences cs
     LEFT JOIN spotify_metadata sm ON sm.sequence_name = cs.sequence_name
     LEFT JOIN jukebox_song_details d ON d.sequence_name = cs.sequence_name
@@ -132,6 +136,7 @@ export function listAdminSongs(db: Database.Database, audio: AudioState): AdminS
       album: row.album_name || null,
       albumArt: row.album_art_url || null,
       category: row.category || null,
+      volume: row.volume ?? null,
       durationSeconds: row.duration_seconds ?? null,
       mediaName,
       ...songAudio(row.sequence_name, mediaName, audio),
@@ -251,6 +256,7 @@ export function listPlaylistSongs(db: Database.Database, playlist: string, audio
       album: defaults.album,
       albumArt: defaults.albumArt,
       category: null,
+      volume: getSongVolume(db, row.sequence_name),
       durationSeconds: null,
       mediaName,
       ...songAudio(row.sequence_name, mediaName, audio),

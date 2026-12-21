@@ -37,7 +37,8 @@ const SCHEMA = `
   CREATE TABLE jukebox_song_details (
     sequence_name TEXT PRIMARY KEY,
     duration_seconds REAL,
-    category TEXT
+    category TEXT,
+    volume INTEGER
   );
   CREATE TABLE fpp_playlists (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -118,7 +119,7 @@ try {
     INSERT INTO cached_sequences (sequence_name, playlist_order) VALUES ('Song B', 2), ('Song A', 1), ('Wizards_In_Winter', 3);
     INSERT INTO spotify_metadata (sequence_name, track_name, artist_name, album_name, album_art_url)
       VALUES ('Song A', 'Song A', 'Artist', 'Album', 'https://i.scdn.co/a.jpg'), ('Song B', '', NULL, NULL, NULL);
-    INSERT INTO jukebox_song_details (sequence_name, duration_seconds, category) VALUES ('Song A', 185.5, 'Rock');
+    INSERT INTO jukebox_song_details (sequence_name, duration_seconds, category, volume) VALUES ('Song A', 185.5, 'Rock', 60);
   `);
   db.prepare('INSERT INTO fpp_playlists (name, raw_data) VALUES (?, ?)').run('Main', JSON.stringify({
     mainPlaylist: [{ sequenceName: 'Song A.fseq', mediaName: 'Song A.mp3' }, { sequenceName: 'Wizards_In_Winter.fseq', mediaName: 'wiw.mp3' }],
@@ -127,8 +128,9 @@ try {
   assert.deepStrictEqual(songs.map((song) => song.name), ['Song A', 'Song B', 'Wizards_In_Winter']);
   assert.deepStrictEqual(songs[0], {
     name: 'Song A', title: 'Song A', artist: 'Artist', album: 'Album', albumArt: 'https://i.scdn.co/a.jpg',
-    category: 'Rock', durationSeconds: 185.5, mediaName: 'Song A.mp3', audioFile: null, audioStatus: 'needs-download',
+    category: 'Rock', volume: 60, durationSeconds: 185.5, mediaName: 'Song A.mp3', audioFile: null, audioStatus: 'needs-download',
   });
+  assert.strictEqual(songs[1].volume, null, 'a song without its own volume has none');
   // An empty Media Library title counts as no title
   assert.strictEqual(songs[1].title, null);
   assert.strictEqual(songs[1].audioStatus, 'needs-mapping');

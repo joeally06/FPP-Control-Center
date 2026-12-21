@@ -13,12 +13,14 @@ interface SongPanelProps {
   playlist: string | null;
   /** Categories to offer as one-tap suggestions */
   categories: string[];
+  /** The volume songs without their own level play at; null until it has been set */
+  normalVolume: number | null;
   onClose: () => void;
   onChanged: () => Promise<void>;
 }
 
 /** Everything about one song. A side column on wide screens, a full-screen sheet on phones. */
-export default function SongPanel({ song, playlist, categories, onClose, onChanged }: SongPanelProps) {
+export default function SongPanel({ song, playlist, categories, normalVolume, onClose, onChanged }: SongPanelProps) {
   const pictureInput = useRef<HTMLInputElement>(null);
   const [query, setQuery] = useState(song.title ? `${song.title} ${song.artist ?? ''}`.trim() : song.name.replace(/[_-]+/g, ' '));
   const [results, setResults] = useState<SpotifySearchResult[] | null>(null);
@@ -31,6 +33,8 @@ export default function SongPanel({ song, playlist, categories, onClose, onChang
   });
   const [form, setForm] = useState(songDetails);
   const [category, setCategory] = useState(song.category ?? '');
+  // The slider starts at the song's own level, else the normal one, else a middle value to start from
+  const [volume, setVolume] = useState(song.volume ?? normalVolume ?? 70);
   const [localFiles, setLocalFiles] = useState<LocalAudioFile[] | null>(null);
   const [audioFile, setAudioFile] = useState('');
   const [busy, setBusy] = useState<string | null>(null);
@@ -146,6 +150,17 @@ export default function SongPanel({ song, playlist, categories, onClose, onChang
     run('category', async () => {
       await postJson('/api/jukebox/song-categories', { categories: { [song.name]: category } }, 'PUT');
       return 'Category saved.';
+    });
+
+  // null clears the song's own level so it plays at the normal volume
+  const saveVolume = (value: number | null) =>
+    run('volume', async () => {
+      const data = await postJson('/api/jukebox/song-volume', { sequence: song.name, volume: value }, 'PUT');
+      if (value === null) {
+        if (data.normalVolume !== null) setVolume(data.normalVolume);
+        return data.appliedNow ? `Now plays at the normal volume (${data.normalVolume}). FPP changed right away.` : 'This song now plays at the normal volume.';
+      }
+      return data.appliedNow ? `Saved. FPP is now at ${value}, so you can hear it.` : `Saved. FPP will use ${value} the next time this song starts.`;
     });
 
   const downloadAudio = () =>
@@ -346,6 +361,41 @@ export default function SongPanel({ song, playlist, categories, onClose, onChang
           </div>
         )}
         <p className="text-xs text-adm-muted">Categories become filter buttons on the visitor song list. Optional.</p>
+      </section>
+
+      <section className="flex flex-col gap-2.5 border-t border-adm-line pt-4">
+        <div className="flex items-center justify-between gap-2">
+          <label htmlFor="song-volume" className="text-xs font-semibold uppercase tracking-[0.08em] text-adm-muted">Show volume</label>
+          <span className={song.volume != null ? badge.ok : badge.warn}>
+            {song.volume != null ? `Own level: ${song.volume}` : normalVolume != null ? `Normal: ${normalVolume}` : 'Normal level not set'}
+          </span>
+        </div>
+        <div className="flex items-center gap-3">
+          <input
+            id="song-volume"
+            type="range"
+            min="0"
+            max="100"
+            value={volume}
+            onChange={(e) => setVolume(parseInt(e.target.value, 10))}
+            className="h-7 min-w-0 flex-1 cursor-pointer accent-adm-accent"
+          />
+          <span className="w-12 text-center font-mono text-xl font-semibold text-adm-text">{volume}</span>
+        </div>
+        <div className="flex flex-wrap gap-2">
+          <button onClick={() => saveVolume(volume)} disabled={busy !== null || volume === song.volume} className={accentButton}>
+            {busy === 'volume' ? 'Saving…' : 'Save volume'}
+          </button>
+          {song.volume != null && (
+            <button onClick={() => saveVolume(null)} disabled={busy !== null} className={button}>
+              <Undo2 className="h-4 w-4" aria-hidden="true" />
+              Use normal volume
+            </button>
+          )}
+        </div>
+        <p className="text-xs text-adm-muted">
+          FPP changes to this level when the song starts; every song without its own level plays at the normal volume. While this song is playing, saving changes FPP right away so you can listen on the radio. The first seconds of a song can play at the previous level (up to about 10 for the first song after idle or a request that interrupts).
+        </p>
       </section>
 
       <section className="flex flex-col gap-2.5 border-t border-adm-line pt-4">

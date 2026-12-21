@@ -31,6 +31,7 @@ import { nextPollDelay } from './poll-timing';
 import { markFppOffline } from './fpp-state';
 import { getVotesDbPath } from './db-path';
 import { debugLog } from './logging';
+import { setFppVolume, songVolumeStep, songVolumeTarget } from './song-volume';
 
 // Load environment variables from .env.local
 const envPath = path.join(process.cwd(), '.env.local');
@@ -203,6 +204,9 @@ let currentPollInterval = POLL_INTERVAL;
 let isPolling = false;
 // Seconds left in the song FPP was playing at the last successful poll (null when not playing)
 let playingSecondsRemaining: number | null = null;
+// The song whose volume was last set (or needed no change); a different song gets its volume applied
+let volumeSequence: string | null = null;
+let applyingVolume = false;
 
 // ============================================================================
 // Input Validation & Sanitization
@@ -445,6 +449,9 @@ function updateDatabase(status: FppStatus, responseTime: number): void {
     // ✅ CIRCUIT BREAKER: Record success
     circuitBreaker.recordSuccess();
 
+    // Don't block polling on the volume command
+    void applySongVolume(status);
+
     debugLog(`[FPP Poller] ✓ Updated state: ${status.status_name} | ${status.current_sequence || 'idle'} (${responseTime}ms)`);
 
     // Async: Fetch and cache playlist details (don't block polling)
@@ -475,6 +482,27 @@ function updateDatabase(status: FppStatus, responseTime: number): void {
   } catch (error) {
     console.error('[FPP Poller] Database update error:', error instanceof Error ? error.message : String(error));
     // Don't crash - log and continue
+  }
+}
+
+/**
+ * Set FPP's volume to the song's own level (or the normal level) when a new song starts.
+ * A failed command is tried again on the next poll. Never throws.
+ */
+async function applySongVolume(status: FppStatus): Promise<void> {
+  if (applyingVolume) return;
+  applyingVolume = true;
+  try {
+    const sequence = status.status_name === 'playing' && status.current_sequence ? status.current_sequence : null;
+    volumeSequence = await songVolumeStep(volumeSequence, status, sequence ? songVolumeTarget(db, sequence) : null, async (volume) => {
+      const ok = await setFppVolume(volume);
+      if (ok) console.log(`[FPP Poller] Volume set to ${volume} for ${status.current_sequence}`);
+      return ok;
+    });
+  } catch (error) {
+    console.error('[FPP Poller] Song volume error:', error instanceof Error ? error.message : String(error));
+  } finally {
+    applyingVolume = false;
   }
 }
 
